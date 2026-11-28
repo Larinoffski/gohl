@@ -40,6 +40,9 @@ jobs:
         with:
           persist-credentials: false
       - run: make config ENV=${{ matrix.env }}
+        env:
+          # Dummy value: staging and production require it, and `config` only validates.
+          DATABASE_URL: postgres://user:password@database.invalid:5432/metering
 
   pr-title:
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
@@ -65,15 +68,20 @@ jobs:
           subjectPattern: ^(?![A-Z]).{1,72}$
           subjectPatternError: The subject must start with a lowercase letter and be at most 72 characters.
 
-  # TODO: enable once the stack is configured (make lint / make test are stubs that exit 1).
-  # lint:
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v7
-  #     - run: make lint
-  #
-  # test:
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v7
-  #     - run: make test ENV=test
+  lint:
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make lint
+
+  test:
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make test
