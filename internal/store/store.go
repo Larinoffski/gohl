@@ -13,28 +13,51 @@ import (
 	"metering/internal/event"
 )
 
-// Store is the PostgreSQL-backed event store.
+// Store is the PostgreSQL-backed event store. Batch writes and reads use separate
+// pools, so that usage reads, however many, never make the single writer wait for a
+// connection (ADR 0043).
 type Store struct {
-	pool *pgxpool.Pool
+	reads, writes *pgxpool.Pool
 }
 
-// New wraps an open pool. The caller owns the pool unless it uses Open.
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+// New wraps open pools: reads serves Usage and Ping, writes serves WriteBatch; they
+// may be the same pool. The caller owns the pools unless it uses Open.
+func New(reads, writes *pgxpool.Pool) *Store { return &Store{reads: reads, writes: writes} }
 
-// Open connects to the database at databaseURL. Close releases the pool.
+// writeConns is the size of the write pool: there is one writer (ADR 0029).
+const writeConns = 1
+
+// Open connects to the database at databaseURL with a read pool of the default size
+// (or pool_max_conns of the URL) and a write pool of writeConns. Close releases both.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	pool, err := pgxpool.New(ctx, databaseURL)
+	reads, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("open pool: %w", err)
+		return nil, fmt.Errorf("open read pool: %w", err)
 	}
-	return New(pool), nil
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		reads.Close()
+		return nil, fmt.Errorf("open write pool: %w", err)
+	}
+	cfg.MaxConns = writeConns
+	writes, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		reads.Close()
+		return nil, fmt.Errorf("open write pool: %w", err)
+	}
+	return New(reads, writes), nil
 }
 
-// Close closes the pool.
-func (s *Store) Close() { s.pool.Close() }
+// Close closes the pools. It waits until every acquired connection is released.
+func (s *Store) Close() {
+	s.reads.Close()
+	if s.writes != s.reads {
+		s.writes.Close()
+	}
+}
 
-// Ping checks that the database is reachable (for readiness).
-func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+// Ping checks that the database is reachable (for readiness), on the read pool.
+func (s *Store) Ping(ctx context.Context) error { return s.reads.Ping(ctx) }
 
 // writeBatchSQL is one statement, hence one transaction, per batch:
 //  1. input: the events of the batch, the first occurrence of a (tenant_id, event_id) wins;
@@ -97,7 +120,7 @@ func (s *Store) WriteBatch(ctx context.Context, events []event.Event) (int, erro
 	}
 	var inserted int
 	err := withRetry(ctx, func() error {
-		return s.pool.QueryRow(ctx, writeBatchSQL, tenants, ids, subjects, meters, qtys, times).Scan(&inserted)
+		return s.writes.QueryRow(ctx, writeBatchSQL, tenants, ids, subjects, meters, qtys, times).Scan(&inserted)
 	})
 	if err != nil {
 		return 0, err
@@ -146,7 +169,7 @@ ORDER BY start`
 // tenant and meter, ordered by start. Day and month buckets are computed here from the
 // hourly aggregates (ADR 0031). from and to must lie on a boundary of g (the caller validates).
 func (s *Store) Usage(ctx context.Context, tenant, meter string, from, to time.Time, g event.Granularity) ([]event.Bucket, error) {
-	rows, err := s.pool.Query(ctx, usageSQL, tenant, meter, from, to, string(g))
+	rows, err := s.reads.Query(ctx, usageSQL, tenant, meter, from, to, string(g))
 	if err != nil {
 		return nil, fmt.Errorf("query usage: %w", err)
 	}

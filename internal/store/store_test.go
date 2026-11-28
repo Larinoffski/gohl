@@ -33,7 +33,7 @@ func ev(tenant, meter string, qty int64, at time.Time) event.Event {
 func newStore(t *testing.T) (*Store, *pgxpool.Pool) {
 	t.Helper()
 	pool := testdb.Pool(t)
-	return New(pool), pool
+	return New(pool, pool), pool
 }
 
 type bucket struct {
@@ -223,7 +223,7 @@ func TestWriteBatchBucketsAreUTCHours(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(pool.Close)
-			s := New(pool)
+			s := New(pool, pool)
 			for _, tt := range tests {
 				tenant := testdb.Tenant(t)
 				if _, err := s.WriteBatch(t.Context(), []event.Event{ev(tenant, "m", 2, tt.at)}); err != nil {
@@ -396,5 +396,27 @@ func TestWriteBatchReturnsTheInsertedCount(t *testing.T) {
 		if err != nil || n != tt.want {
 			t.Errorf("%s: inserted %d, err %v, want %d", tt.name, n, err, tt.want)
 		}
+	}
+}
+
+// Usage reads share no connection with the single writer: a flood of reads that
+// holds every read connection does not make batch writes wait (commit_timeout).
+func TestWriterNeverWaitsForReadConnections(t *testing.T) {
+	s, err := Open(t.Context(), testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	for range s.reads.Config().MaxConns {
+		c, err := s.reads.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Release)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if n, err := s.WriteBatch(ctx, []event.Event{ev(testdb.Tenant(t), "m", 1, hour)}); err != nil || n != 1 {
+		t.Fatalf("write with every read connection taken: inserted %d, err %v", n, err)
 	}
 }

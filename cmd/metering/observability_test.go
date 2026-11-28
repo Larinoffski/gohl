@@ -47,7 +47,7 @@ func testApp(t *testing.T, pool *pgxpool.Pool) (*app, *syncBuffer, *atomic.Bool)
 	t.Helper()
 	logs := &syncBuffer{}
 	down := new(atomic.Bool)
-	a := newApp(testConfig(), store.New(pool), logging.New(logs, slog.LevelDebug), down)
+	a := newApp(testConfig(), store.New(pool, pool), logging.New(logs, slog.LevelDebug), down)
 	t.Cleanup(func() {
 		if err := a.ingester.Shutdown(context.Background()); err != nil {
 			t.Error(err)

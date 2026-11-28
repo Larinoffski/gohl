@@ -165,7 +165,7 @@ func TestUsageSumAboveInt64IsExact(t *testing.T) {
 func TestUsageIgnoresSessionTimeZone(t *testing.T) {
 	_, pool := newStore(t)
 	tenant := testdb.Tenant(t)
-	seed(t, New(pool),
+	seed(t, New(pool, pool),
 		ev(tenant, "m", 1, utc(2026, 10, 31, 23, 30)),
 		ev(tenant, "m", 2, utc(2026, 11, 1, 0, 0)),
 		ev(tenant, "m", 4, utc(2026, 11, 30, 23, 59)),
@@ -182,7 +182,7 @@ func TestUsageIgnoresSessionTimeZone(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(pool.Close)
-			s := New(pool)
+			s := New(pool, pool)
 			from, to := utc(2026, 10, 1, 0, 0), utc(2026, 12, 1, 0, 0)
 
 			month, err := s.Usage(t.Context(), tenant, "m", from, to, event.Month)
