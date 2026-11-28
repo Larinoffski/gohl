@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"metering/internal/event"
 	"metering/internal/ingest"
@@ -35,7 +37,10 @@ func offlineHandler(t *testing.T) http.Handler {
 	cfg := testConfig()
 	in := ingest.New(func(context.Context, []event.Event) error { return nil }, cfg.Ingest)
 	t.Cleanup(func() { _ = in.Shutdown(context.Background()) })
-	return newHandler(cfg, in)
+	read := func(context.Context, string, string, time.Time, time.Time, event.Granularity) ([]event.Bucket, error) {
+		return nil, errors.New("no database")
+	}
+	return newHandler(cfg, in, read)
 }
 
 func TestRoutingAndAuthenticationOrder(t *testing.T) {
@@ -49,6 +54,9 @@ func TestRoutingAndAuthenticationOrder(t *testing.T) {
 		// Routing comes before authentication: an unsupported method is 405 without a token.
 		{http.MethodGet, "/v1/events", http.StatusMethodNotAllowed, `"code":"method_not_allowed"`},
 		{http.MethodPost, "/v1/events", http.StatusUnauthorized, `"code":"unauthorized"`},
+		{http.MethodPost, "/v1/usage", http.StatusMethodNotAllowed, `"code":"method_not_allowed"`},
+		// Authentication comes before validation: no token, no parameters, still 401.
+		{http.MethodGet, "/v1/usage", http.StatusUnauthorized, `"code":"unauthorized"`},
 	}
 	h := offlineHandler(t)
 	for _, tt := range tests {

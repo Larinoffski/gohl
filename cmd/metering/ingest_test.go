@@ -46,13 +46,14 @@ func testConfig() config.Config {
 func newServer(t *testing.T, pool *pgxpool.Pool) *httptest.Server {
 	t.Helper()
 	cfg := testConfig()
-	in := ingest.New(store.New(pool).WriteBatch, cfg.Ingest)
+	st := store.New(pool)
+	in := ingest.New(st.WriteBatch, cfg.Ingest)
 	t.Cleanup(func() {
 		if err := in.Shutdown(context.Background()); err != nil {
 			t.Error(err)
 		}
 	})
-	srv := httptest.NewServer(newHandler(cfg, in))
+	srv := httptest.NewServer(newHandler(cfg, in, st.Usage))
 	t.Cleanup(srv.Close)
 	return srv
 }
