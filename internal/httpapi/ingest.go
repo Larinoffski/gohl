@@ -425,13 +425,21 @@ func tokenField(fields map[string]json.RawMessage, field string, isRequired bool
 		}
 		return "", nil
 	}
-	if !matchAll(s, func(_ int, c byte) bool { return isTokenChar(c) }) {
-		return "", &Detail{Field: field, Code: DetailInvalidFormat, Message: "must contain only letters, digits and _ . : -"}
-	}
-	if len(s) > 128 {
-		return "", &Detail{Field: field, Code: DetailInvalidLength, Message: "must be 1 to 128 characters"}
+	if bad := checkToken(field, s); bad != nil {
+		return "", bad
 	}
 	return s, nil
+}
+
+// checkToken validates a tenant_id or subject_id value: 1 to 128 of letters, digits and _ . : -.
+func checkToken(field, s string) *Detail {
+	if !matchAll(s, func(_ int, c byte) bool { return isTokenChar(c) }) {
+		return &Detail{Field: field, Code: DetailInvalidFormat, Message: "must contain only letters, digits and _ . : -"}
+	}
+	if len(s) > 128 {
+		return &Detail{Field: field, Code: DetailInvalidLength, Message: "must be 1 to 128 characters"}
+	}
+	return nil
 }
 
 func meterField(fields map[string]json.RawMessage) (string, *Detail) {
@@ -442,6 +450,14 @@ func meterField(fields map[string]json.RawMessage) (string, *Detail) {
 	if !ok {
 		return "", required("meter")
 	}
+	if bad := checkMeter(s); bad != nil {
+		return "", bad
+	}
+	return s, nil
+}
+
+// checkMeter validates a meter name: lowercase, a letter first, then letters, digits and _, 1 to 64.
+func checkMeter(s string) *Detail {
 	valid := matchAll(s, func(i int, c byte) bool {
 		if i == 0 {
 			return c >= 'a' && c <= 'z'
@@ -449,12 +465,12 @@ func meterField(fields map[string]json.RawMessage) (string, *Detail) {
 		return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_'
 	})
 	if !valid {
-		return "", &Detail{Field: "meter", Code: DetailInvalidFormat, Message: "must be lowercase, start with a letter and contain only letters, digits and _"}
+		return &Detail{Field: "meter", Code: DetailInvalidFormat, Message: "must be lowercase, start with a letter and contain only letters, digits and _"}
 	}
 	if len(s) > 64 {
-		return "", &Detail{Field: "meter", Code: DetailInvalidLength, Message: "must be 1 to 64 characters"}
+		return &Detail{Field: "meter", Code: DetailInvalidLength, Message: "must be 1 to 64 characters"}
 	}
-	return s, nil
+	return nil
 }
 
 // matchAll reports whether s is non-empty and every byte satisfies ok (all ASCII).

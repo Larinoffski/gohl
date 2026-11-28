@@ -1,5 +1,5 @@
 // Package httpapi holds the HTTP layer of api/openapi.yaml: the error envelope,
-// bearer authentication, request validation and the POST /v1/events handler.
+// bearer authentication, request validation and the POST /v1/events and GET /v1/usage handlers.
 package httpapi
 
 import (

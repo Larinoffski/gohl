@@ -55,8 +55,8 @@ The application validates all of them at start and fails with a message naming t
 | `APP_INGEST_QUEUE_SIZE` | the environment file | Capacity of the ingest queue, in requests; a full queue answers `503 overloaded`; at most 100000 (default `256`) |
 | `APP_INGEST_BATCH_MAX_EVENTS` | the environment file | A batch closes when the next request would exceed this many events; at least 1000, the largest request, at most 100000 (default `1000`) |
 | `APP_INGEST_FLUSH_INTERVAL` | the environment file | A batch closes this long after its first request was queued, a Go duration, shorter than `APP_INGEST_COMMIT_WAIT` (default `5ms`) |
-| `APP_INGEST_COMMIT_WAIT` | the environment file | How long a request waits for its commit before `503 commit_timeout`, a Go duration (default `2s`). It may be shorter than `APP_STORE_WRITE_TIMEOUT` on purpose: the client gets the `503` early while the write may still land, and its retry is deduplicated |
-| `APP_STORE_WRITE_TIMEOUT` | the environment file | Timeout of one batch write to PostgreSQL, a Go duration (default `5s`) |
+| `APP_INGEST_COMMIT_WAIT` | the environment file | How long a request waits for its commit before `503 commit_timeout`, a Go duration (default `2s`). It may be shorter than `APP_STORE_TIMEOUT` on purpose: the client gets the `503` early while the write may still land, and its retry is deduplicated |
+| `APP_STORE_TIMEOUT` | the environment file | Timeout of one database operation: a batch write or a usage read, a Go duration (default `5s`) |
 
 ## Precedence
 

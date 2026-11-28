@@ -87,7 +87,7 @@ func serve() error {
 	in := ingest.New(st.WriteBatch, cfg.Ingest)
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           newHandler(cfg, in),
+		Handler:           newHandler(cfg, in, st.Usage),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		// Counted from the end of the headers: the body, the commit wait, the answer.
@@ -133,8 +133,9 @@ const (
 )
 
 // newHandler is the routed mux with 404 and 405 in the error envelope;
-// /v1/* routes are authenticated.
-func newHandler(cfg config.Config, in *ingest.Ingester) http.Handler {
+// /v1/* routes are authenticated. A usage read runs with the store timeout
+// APP_STORE_TIMEOUT: one database deadline for every statement the service issues.
+func newHandler(cfg config.Config, in *ingest.Ingester, readUsage httpapi.UsageReader) http.Handler {
 	auth := httpapi.Authenticate(cfg.APITokens)
 	limits := httpapi.IngestLimits{
 		MaxBodyBytes: cfg.MaxBodyBytes,
@@ -143,6 +144,7 @@ func newHandler(cfg config.Config, in *ingest.Ingester) http.Handler {
 	}
 	mux := newMux()
 	mux.Handle("POST /v1/events", auth(httpapi.IngestHandler(in, limits)))
+	mux.Handle("GET /v1/usage", auth(httpapi.UsageHandler(readUsage, cfg.Ingest.WriteTimeout)))
 	return httpapi.EnvelopeRouting(mux)
 }
 

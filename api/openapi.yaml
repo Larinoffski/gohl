@@ -244,7 +244,9 @@ paths:
         - Bucket boundaries are UTC. `from` and `to` may carry any offset; they are converted to UTC
           and must lie on a bucket boundary of the granularity: a whole hour for `hour`, 00:00 UTC
           for `day`, 00:00 UTC on the first day of a month for `month`. Otherwise `400 validation_failed`
-          with detail code `not_aligned`.
+          with detail code `not_aligned`. Alignment is checked only when `granularity` is valid.
+        - After conversion to UTC, the year of `from` and `to` must be 0001 to 9999; otherwise the
+          value is `invalid_format`.
         - A `+` in an offset must be percent-encoded as `%2B` in the query string; a bare `+` decodes
           to a space and the value is `invalid_format`. Using `Z` avoids the issue.
         - `to` must be after `from` (detail code `invalid_range`, reported on field `to`).
@@ -255,7 +257,15 @@ paths:
         - Buckets without events are omitted. Buckets are ordered by `start` ascending.
         - Every parameter is required and appears once; a missing or empty value is `required`.
           `tenant_id` or `meter` not matching its pattern is `invalid_format`. Unknown parameters are
-          rejected (detail code `unknown_field`).
+          rejected (detail code `unknown_field`); only the first unknown parameter by name is reported,
+          its name truncated to 128 bytes.
+        - A query string that cannot be decoded (bad percent-encoding, a `;` separator) is
+          `400 validation_failed` with one detail, field `query`, code `invalid_format`; no other
+          parameter is checked.
+        - `details` of this endpoint hold one entry per problem, with no `index`, in this order: the
+          unknown parameter; then `tenant_id`, `meter`, `from`, `to`, `granularity` (one entry each at
+          most); then `not_aligned` for `from`, then for `to`; then `invalid_range` on `to`. Two entries
+          may share a field (`to` can be both `not_aligned` and `invalid_range`).
         - `day` and `month` are computed at read time from hourly aggregates (ADR 0031).
       parameters:
         - name: tenant_id
@@ -325,9 +335,9 @@ paths:
                         - field: from
                           code: not_aligned
                           message: must be a whole UTC day for granularity day
-                        - field: granularity
-                          code: invalid_format
-                          message: must be one of hour, day, month
+                        - field: to
+                          code: invalid_range
+                          message: must be after from
                 range_too_large:
                   value:
                     error:
@@ -648,7 +658,7 @@ components:
           description: Index of the event in `events`. Absent for errors not tied to one event (request level, query parameters).
         field:
           type: string
-          description: Field name inside the event, a top-level body field (`events`), or a query parameter name.
+          description: Field name inside the event, a top-level body field (`events`), a query parameter name, or `query` for a query string that cannot be decoded (`GET /v1/usage`).
           example: quantity
         code:
           $ref: '#/components/schemas/DetailCode'
@@ -675,8 +685,9 @@ components:
               description: |
                 Present only for `validation_failed`. Request-level entries (no `index`) come first,
                 then event entries ordered by `index`.
-                Exactly one entry per invalid event: its first failure in a fixed order. An unknown
-                field first; then the fields in schema order (`event_id`, `tenant_id`, `subject_id`,
+                For `GET /v1/usage` see the description of the operation: one entry per problem.
+                For `POST /v1/events`: exactly one entry per invalid event, its first failure in a
+                fixed order. An unknown field first; then the fields in schema order (`event_id`, `tenant_id`, `subject_id`,
                 `meter`, `quantity`, `occurred_at`); per field `required`, then `invalid_type`, then
                 format, length or range (`invalid_format`, `invalid_length`, `out_of_range`,
                 `too_far_in_future`, `too_old`).
