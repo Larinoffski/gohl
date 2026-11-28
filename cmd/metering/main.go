@@ -101,6 +101,7 @@ func healthcheck() error {
 
 // healthcheckURL builds the loopback /healthz URL for a listen address.
 func healthcheckURL(listen string) (string, error) {
+	// The probe runs inside the container, so it targets loopback on the listen port.
 	_, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		return "", err
@@ -108,12 +109,20 @@ func healthcheckURL(listen string) (string, error) {
 	return "http://" + net.JoinHostPort("127.0.0.1", port) + "/healthz", nil
 }
 
+// probeClient does not follow redirects: only a direct 200 counts as healthy.
+var probeClient = &http.Client{
+	Timeout: 3 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func checkHealth(ctx context.Context, url string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := probeClient.Do(req)
 	if err != nil {
 		return err
 	}

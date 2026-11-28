@@ -57,3 +57,14 @@ func TestCheckHealth(t *testing.T) {
 		t.Error("unhealthy server: want an error")
 	}
 }
+
+func TestCheckHealthDoesNotFollowRedirects(t *testing.T) {
+	target := httptest.NewServer(newMux())
+	defer target.Close()
+	redirect := httptest.NewServer(http.RedirectHandler(target.URL+"/healthz", http.StatusFound))
+	defer redirect.Close()
+
+	if err := checkHealth(context.Background(), redirect.URL+"/healthz"); err == nil {
+		t.Error("redirect to a healthy server: want an error, a redirect is not healthy")
+	}
+}
