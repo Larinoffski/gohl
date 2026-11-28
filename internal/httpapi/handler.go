@@ -18,6 +18,10 @@ import (
 func IngestHandler(in *ingest.Ingester, lim IngestLimits) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		events, fail := ParseIngest(w, r, lim, time.Now())
+		if fail == BodyUnreadable {
+			// Drop the connection without a response: returning would send an implicit 200.
+			panic(http.ErrAbortHandler)
+		}
 		if fail != nil {
 			fail.Write(w)
 			return

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -173,4 +174,24 @@ func TestSubmitErrorCode(t *testing.T) {
 			t.Errorf("submitErrorCode(%v) = %s, want %s", tt.err, got, tt.want)
 		}
 	}
+}
+
+func TestIngestHandlerAbortsOnUnreadableBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in := ingest.New(func(context.Context, []event.Event) error { return nil }, ingestConfig())
+		defer func() { _ = in.Shutdown(context.Background()) }()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/events", iotest.ErrReader(errors.New("connection reset")))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		defer func() {
+			// net/http drops the connection without a response, never an implicit 200.
+			if p := recover(); p != http.ErrAbortHandler { //nolint:errorlint // the panic value itself
+				t.Errorf("panic %v, want http.ErrAbortHandler", p)
+			}
+			if rec.Body.Len() != 0 || len(rec.Header()) != 0 {
+				t.Errorf("wrote %d %q", rec.Code, rec.Body.String())
+			}
+		}()
+		IngestHandler(in, handlerLimits).ServeHTTP(rec, req)
+	})
 }

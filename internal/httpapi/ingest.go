@@ -29,7 +29,8 @@ type IngestLimits struct {
 
 // ParseIngest reads and validates a POST /v1/events request in the order of the
 // contract: Content-Type (415), body size (413), JSON (400 invalid_json), fields
-// (400 validation_failed). It returns the validated events or the response to write.
+// (400 validation_failed). It returns the validated events or the response to write,
+// or BodyUnreadable.
 // Authentication and routing happen before it.
 func ParseIngest(w http.ResponseWriter, r *http.Request, lim IngestLimits, now time.Time) ([]event.Event, *Failure) {
 	if !isJSONContentType(r.Header.Values("Content-Type")) {
@@ -45,10 +46,15 @@ func ParseIngest(w http.ResponseWriter, r *http.Request, lim IngestLimits, now t
 				Message: fmt.Sprintf("request body must not exceed %d bytes", lim.MaxBodyBytes),
 			}
 		}
-		return nil, failure(CodeInvalidJSON)
+		return nil, BodyUnreadable
 	}
 	return DecodeEvents(body, lim, now)
 }
+
+// BodyUnreadable is returned by ParseIngest when the body could not be read for
+// a reason other than its size: the client is usually gone. It has no response;
+// the handler aborts the connection instead of answering with a misleading code.
+var BodyUnreadable = &Failure{}
 
 // isJSONContentType compares the media type with application/json ignoring
 // parameters; a charset parameter, if present, must be UTF-8.

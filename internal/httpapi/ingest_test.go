@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode/utf8"
 
@@ -581,5 +583,14 @@ func TestHasDuplicateKeys(t *testing.T) {
 		if got := hasDuplicateKeys([]byte(doc)); got != want {
 			t.Errorf("hasDuplicateKeys(%s) = %v, want %v", doc, got, want)
 		}
+	}
+}
+
+func TestParseIngestUnreadableBody(t *testing.T) {
+	// The client went away mid-body: not invalid_json, there is nobody to answer.
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/events", iotest.ErrReader(errors.New("connection reset")))
+	r.Header.Set("Content-Type", "application/json")
+	if _, fail := ParseIngest(httptest.NewRecorder(), r, testLimits, testNow); fail != BodyUnreadable {
+		t.Fatalf("failure = %+v, want BodyUnreadable", fail)
 	}
 }
