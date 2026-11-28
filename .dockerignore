@@ -26,4 +26,5 @@ docs
 envs
 compose*.yaml
 Makefile
+redocly.yaml
 *.md

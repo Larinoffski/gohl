@@ -50,7 +50,12 @@ test: ## Run tests (always ENV=test)
 run-test:
 	@$(COMPOSE) run --rm app go test -race ./...; status=$$?; $(COMPOSE) down; exit $$status
 
-lint: ## Run gofmt check, go vet, golangci-lint and govulncheck
+# Redocly CLI validates the contract (ADR 0036); offline, repository mounted read-only.
+REDOCLY_IMAGE := redocly/cli:2.84.0@sha256:235e87e26283b6b5f7899a82dc31417998273c550eb3eff832af800593aceadc
+
+lint: ## Validate api/openapi.yaml, run gofmt check, go vet, golangci-lint and govulncheck
+	docker run --rm --network none -e REDOCLY_TELEMETRY=off -e REDOCLY_SUPPRESS_UPDATE_NOTICE=true \
+		-v "$(CURDIR):/spec:ro" -w /spec $(REDOCLY_IMAGE) lint api/openapi.yaml
 	$(COMPOSE) run --rm --no-deps app sh -ec '\
 		unformatted=$$(gofmt -l .); \
 		if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi; \

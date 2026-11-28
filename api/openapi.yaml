@@ -1,0 +1,683 @@
+openapi: 3.1.0
+info:
+  title: metering
+  version: 0.1.0
+  summary: Usage-metering service, ingests usage events and serves per-tenant usage summaries.
+  description: |
+    This file is the single source of truth for the HTTP API (ADR 0028). The service follows it;
+    a change of behaviour starts with a change here.
+
+    ## Delivery guarantee
+
+    `POST /v1/events` answers `200` only after every event of the request is durably committed to
+    PostgreSQL (group commit, ADR 0029). A `200` means the events are stored. Any other outcome,
+    including a timeout or a dropped connection, means "unknown": the client retries.
+    Together with deduplication this gives at-least-once delivery with exactly-once counting.
+
+    ## Idempotency
+
+    - An event is identified by the pair `(tenant_id, event_id)` (ADR 0030). The same `event_id`
+      under two tenants is two different events.
+    - The client creates `event_id` once, at the moment of the business event, and stores it with
+      the event. It never generates a new `event_id` for a retry.
+    - A repeat of a stored event is accepted and counted in `accepted`, but stored and aggregated
+      once. Duplicates are not errors and the response does not distinguish them.
+    - A repeat with the same key and a different payload keeps the first record; the new payload
+      is silently ignored.
+    - Duplicates inside one request are handled the same way: the first occurrence wins.
+
+    ## Retry rules for clients
+
+    | Outcome | Retry? |
+    |---|---|
+    | `200` | No. |
+    | `503`, any other `5xx`, timeout, connection error | Yes, with the same request body (the same `event_id`s). Wait at least `Retry-After` seconds when the header is present; otherwise back off exponentially with jitter. |
+    | `400`, `413`, `415` | No. The request will fail again; fix it. |
+    | `401` | No. Fix the token. |
+
+    `200` is the only proof that events are stored. The `occurred_at` window is checked on every
+    attempt, against the server clock at that attempt. An event that ages past the window while
+    being retried can no longer be delivered (`400 too_old`): the client drops it and should raise
+    an alert, because that usage is lost.
+
+    `429` is not used by this version. It is reserved for future per-tenant limits (ADR 0034).
+
+    ## Errors
+
+    Every error response, on every path, has the same envelope: `{"error": {"code", "message", "details"}}`.
+    This includes `404 not_found` for an unknown path and `405 method_not_allowed` for an unsupported
+    method on a known path; they are not declared per path.
+    `code` is a stable machine-readable value from `ErrorCode`; `message` is human-readable text
+    that may change at any time. Clients branch on `code` and the HTTP status, never on `message`.
+
+    `message` texts never contain input values, tokens, SQL, or driver or internal error text.
+    `internal_error` and the `503` codes have fixed texts, listed in `ErrorCode`.
+
+    ## Processing order
+
+    A request is checked in this order; the first failing check decides the response:
+
+    1. `404 not_found` / `405 method_not_allowed`: routing.
+    2. `401 unauthorized`: authentication (`/v1/*` only).
+    3. `415 unsupported_media_type`: `Content-Type` (`POST /v1/events`).
+    4. `413 payload_too_large`: body size (`POST /v1/events`).
+    5. `400 invalid_json`: body decoding (`POST /v1/events`).
+    6. `400 validation_failed`: fields or parameters. For `GET /v1/usage`, `validation_failed`
+       outranks `range_too_large`: the bucket count is checked only for otherwise valid parameters.
+    7. `503`: the service cannot complete the request now.
+
+    ## Time
+
+    All timestamps are RFC 3339. The service stores and returns them in UTC; every usage bucket
+    boundary is a UTC boundary (ADR 0033). Timestamps keep microsecond precision; finer digits are
+    truncated.
+
+    ## Not in this contract
+
+    `/metrics` (Prometheus) and `/debug/pprof/` are served on a separate internal port that is not
+    published and are not part of this API.
+servers:
+  - url: http://127.0.0.1:3200
+    description: Local development (`make up`).
+security:
+  - bearerAuth: []
+tags:
+  - name: events
+    description: Ingestion of usage events.
+  - name: usage
+    description: Usage summaries per period.
+  - name: health
+    description: Liveness and readiness probes; unauthenticated.
+paths:
+  /v1/events:
+    post:
+      tags: [events]
+      operationId: ingestEvents
+      summary: Ingest a batch of usage events
+      description: |
+        Accepts 1 to 1000 events. The body is always `{"events": [...]}`; a single event is an array of one.
+
+        Validation is all-or-nothing: if any event is invalid, nothing is stored and the response is
+        `400 validation_failed` listing the errors by event index.
+
+        The response is sent after the events are committed (see "Delivery guarantee").
+
+        The request body is limited to 1 MiB (1048576 bytes) by default; the limit is configurable
+        on the server. A larger body is answered with `413`.
+
+        Body handling: the media type is compared with `application/json` ignoring parameters; a
+        `charset` parameter, if present, must be UTF-8 (`415` otherwise). An empty body, invalid
+        UTF-8, a duplicate key in any object, and trailing data after the top-level object are
+        `400 invalid_json`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestRequest'
+            examples:
+              single:
+                summary: One event
+                value:
+                  events:
+                    - event_id: 01936f2e-6b7a-7c3d-9a41-2f5e8b0c4d17
+                      tenant_id: acme
+                      subject_id: key_9f3a
+                      meter: search_request
+                      quantity: 1
+                      occurred_at: '2026-11-28T09:15:04.120Z'
+              batch:
+                summary: Several events
+                value:
+                  events:
+                    - event_id: 01936f2e-6b7a-7c3d-9a41-2f5e8b0c4d17
+                      tenant_id: acme
+                      meter: llm_tokens
+                      quantity: 1830
+                      occurred_at: '2026-11-28T09:15:04Z'
+                    - event_id: 01936f2e-6b7b-7f01-8c22-91d0a7e3b5c8
+                      tenant_id: globex
+                      subject_id: user_42
+                      meter: search_request
+                      quantity: 1
+                      occurred_at: '2026-11-28T12:15:05+03:00'
+      responses:
+        '200':
+          description: All events are durably committed (duplicates included in the count).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestResponse'
+              example:
+                accepted: 2
+        '400':
+          description: |
+            The request is invalid; nothing was stored. `invalid_json` for a body that is not one
+            JSON object; `validation_failed` with `details` for everything else.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                validation_failed:
+                  value:
+                    error:
+                      code: validation_failed
+                      message: 3 events are invalid
+                      details:
+                        - index: 0
+                          field: quantity
+                          code: out_of_range
+                          message: must be between 0 and 9007199254740991
+                        - index: 3
+                          field: colour
+                          code: unknown_field
+                          message: unknown field
+                        - index: 5
+                          field: occurred_at
+                          code: too_old
+                          message: must not be older than 31 days
+                too_many_events:
+                  value:
+                    error:
+                      code: validation_failed
+                      message: the request is invalid
+                      details:
+                        - field: events
+                          code: invalid_length
+                          message: must contain 1 to 1000 events
+                invalid_json:
+                  value:
+                    error:
+                      code: invalid_json
+                      message: body is not valid JSON
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          description: The body is larger than the configured limit (1 MiB by default).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: payload_too_large
+                  message: request body must not exceed 1048576 bytes
+        '415':
+          description: '`Content-Type` is not `application/json`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: unsupported_media_type
+                  message: Content-Type must be application/json
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: |
+            The events were not confirmed; retry later with the same body. `code` is one of
+            `overloaded` (the ingest queue is full), `commit_timeout` (the batch was not committed
+            within the wait limit; the events may or may not be stored, a retry is safe),
+            `store_unavailable` (the database is unreachable or the transaction failed),
+            `shutting_down` (the instance is stopping).
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: overloaded
+                  message: ingest queue is full, retry later
+  /v1/usage:
+    get:
+      tags: [usage]
+      operationId: getUsage
+      summary: Usage of one meter of one tenant, by period
+      description: |
+        Returns usage buckets of `granularity` covering `[from, to)`: `from` inclusive, `to` exclusive.
+
+        - Bucket boundaries are UTC. `from` and `to` may carry any offset; they are converted to UTC
+          and must lie on a bucket boundary of the granularity: a whole hour for `hour`, 00:00 UTC
+          for `day`, 00:00 UTC on the first day of a month for `month`. Otherwise `400 validation_failed`
+          with detail code `not_aligned`.
+        - A `+` in an offset must be percent-encoded as `%2B` in the query string; a bare `+` decodes
+          to a space and the value is `invalid_format`. Using `Z` avoids the issue.
+        - `to` must be after `from` (detail code `invalid_range`, reported on field `to`).
+        - The range may span at most 1000 buckets of the granularity, counted from the range, not
+          from the data (1000 hours is about 41 days; for `month`, the number of calendar months
+          between `from` and `to`). A longer range is `400 range_too_large`; split it into several
+          requests. `validation_failed` outranks `range_too_large`.
+        - Buckets without events are omitted. Buckets are ordered by `start` ascending.
+        - Every parameter is required and appears once; a missing or empty value is `required`.
+          `tenant_id` or `meter` not matching its pattern is `invalid_format`. Unknown parameters are
+          rejected (detail code `unknown_field`).
+        - `day` and `month` are computed at read time from hourly aggregates (ADR 0031).
+      parameters:
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/TenantId'
+        - name: meter
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/Meter'
+        - name: from
+          in: query
+          required: true
+          description: Start of the range, inclusive, RFC 3339.
+          schema:
+            type: string
+            format: date-time
+          example: '2026-11-01T00:00:00Z'
+        - name: to
+          in: query
+          required: true
+          description: End of the range, exclusive, RFC 3339.
+          schema:
+            type: string
+            format: date-time
+          example: '2026-12-01T00:00:00Z'
+        - name: granularity
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/Granularity'
+      responses:
+        '200':
+          description: Usage buckets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageResponse'
+              example:
+                tenant_id: acme
+                meter: search_request
+                granularity: day
+                from: '2026-11-01T00:00:00Z'
+                to: '2026-11-04T00:00:00Z'
+                buckets:
+                  - start: '2026-11-01T00:00:00Z'
+                    quantity: 1520
+                    events: 1520
+                  - start: '2026-11-03T00:00:00Z'
+                    quantity: 98
+                    events: 98
+        '400':
+          description: Invalid parameters (`validation_failed`) or too many buckets (`range_too_large`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                validation_failed:
+                  value:
+                    error:
+                      code: validation_failed
+                      message: the request is invalid
+                      details:
+                        - field: from
+                          code: not_aligned
+                          message: must be a whole UTC day for granularity day
+                        - field: granularity
+                          code: invalid_format
+                          message: must be one of hour, day, month
+                range_too_large:
+                  value:
+                    error:
+                      code: range_too_large
+                      message: the range spans more than 1000 buckets
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: The database is unavailable (`store_unavailable`) or the instance is stopping (`shutting_down`).
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: store_unavailable
+                  message: database is unavailable, retry later
+  /healthz:
+    get:
+      tags: [health]
+      operationId: getHealthz
+      summary: Liveness
+      description: The process is running and serves HTTP. Does not check the database.
+      security: []
+      responses:
+        '200':
+          description: Alive. The body is empty.
+  /readyz:
+    get:
+      tags: [health]
+      operationId: getReadyz
+      summary: Readiness
+      description: |
+        Ready to accept traffic: the database is reachable and shutdown has not started.
+        After SIGTERM it answers `503 shutting_down` while in-flight requests finish.
+      security: []
+      responses:
+        '200':
+          description: Ready. The body is empty.
+        '503':
+          description: |
+            Not ready (`store_unavailable` or `shutting_down`). Without `Retry-After`: the probes are
+            polled by an orchestrator on its own schedule.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: shutting_down
+                  message: the instance is shutting down
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        `Authorization: Bearer <token>`. A token identifies a client application, not a tenant (ADR 0032).
+        An authenticated application may send events for and read usage of any `tenant_id`; the
+        service trusts `tenant_id` from it. Tokens are configured on the server.
+        The scheme name `Bearer` is matched case-insensitively. A request with more than one
+        `Authorization` header is `401`.
+  headers:
+    RetryAfter:
+      description: |
+        Seconds to wait before retrying, an integer of at least 1 (the delay-seconds form of RFC 9110).
+        A hint chosen by the server, 1 second by default. Clients must not rely on more than the
+        lower bound: it is the minimum wait, not a promise that the service is ready afterwards.
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+      example: 1
+  responses:
+    Unauthorized:
+      description: The `Authorization` header is missing, malformed or carries an unknown token.
+      headers:
+        WWW-Authenticate:
+          description: Always `Bearer`.
+          schema:
+            type: string
+          example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: unauthorized
+              message: missing or invalid bearer token
+    InternalError:
+      description: An unexpected server error. The outcome is unknown; a retry with the same body is safe.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: internal_error
+              message: internal error
+  schemas:
+    TenantId:
+      type: string
+      description: 'Tenant identifier, opaque to the service. Letters, digits and `_`, `.`, `:`, `-`.'
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_.:-]+$'
+      example: acme
+    SubjectId:
+      type: string
+      description: |
+        Optional subject inside the tenant (an API key id, a user id). Same charset as `tenant_id`.
+        Stored with the raw event; not part of the aggregates in this version.
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_.:-]+$'
+      example: key_9f3a
+    Meter:
+      type: string
+      description: Meter name. Lowercase, starts with a letter, then letters, digits and `_`.
+      minLength: 1
+      maxLength: 64
+      pattern: '^[a-z][a-z0-9_]*$'
+      example: search_request
+    Granularity:
+      type: string
+      enum: [hour, day, month]
+      description: Bucket size. All boundaries are UTC.
+    Event:
+      type: object
+      additionalProperties: false
+      required: [event_id, tenant_id, meter, quantity, occurred_at]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+          description: |
+            UUID in the hyphenated 36-character form, case-insensitive. UUIDv7 is recommended (time
+            ordered, friendly to the index). The client creates it at the moment of the business
+            event, not at send time, so that every retry carries the same value.
+          example: 01936f2e-6b7a-7c3d-9a41-2f5e8b0c4d17
+        tenant_id:
+          $ref: '#/components/schemas/TenantId'
+        subject_id:
+          $ref: '#/components/schemas/SubjectId'
+        meter:
+          $ref: '#/components/schemas/Meter'
+        quantity:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+          description: |
+            Non-negative integer, at most 2^53-1. The upper bound is the largest integer a JSON
+            client that parses numbers as IEEE 754 doubles (JavaScript and others) represents
+            exactly, so no client silently rounds a quantity.
+            Must be an integer literal without fraction or exponent; `1.0`, `1e3` and strings are
+            `invalid_type`. Negative or above the maximum is `out_of_range`. This is deliberately
+            stricter than JSON Schema's `integer`, which accepts `1.0`.
+          example: 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: |
+            When the usage happened, RFC 3339 with an offset; stored in UTC. Accepted window,
+            relative to the server clock on receipt: at most 5 minutes in the future
+            (`too_far_in_future`) and at most 31 days in the past (`too_old`). Both bounds are
+            configurable on the server; these are the defaults.
+          example: '2026-11-28T09:15:04.120Z'
+      description: |
+        A usage event. Unknown fields are rejected (`unknown_field`). A required field set to
+        `null` counts as missing (`required`); `subject_id: null` is the same as no `subject_id`.
+    IngestRequest:
+      type: object
+      additionalProperties: false
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/Event'
+    IngestResponse:
+      type: object
+      additionalProperties: false
+      required: [accepted]
+      properties:
+        accepted:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Number of events in the request, duplicates included; all are durably accounted for.
+    UsageResponse:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, meter, granularity, from, to, buckets]
+      properties:
+        tenant_id:
+          $ref: '#/components/schemas/TenantId'
+        meter:
+          $ref: '#/components/schemas/Meter'
+        granularity:
+          $ref: '#/components/schemas/Granularity'
+        from:
+          type: string
+          format: date-time
+          description: The requested `from`, in UTC (`Z`).
+        to:
+          type: string
+          format: date-time
+          description: The requested `to`, in UTC (`Z`).
+        buckets:
+          type: array
+          maxItems: 1000
+          description: Non-empty buckets, ordered by `start` ascending. Empty when there is no usage.
+          items:
+            $ref: '#/components/schemas/UsageBucket'
+    UsageBucket:
+      type: object
+      additionalProperties: false
+      required: [start, quantity, events]
+      properties:
+        start:
+          type: string
+          format: date-time
+          description: Start of the bucket, UTC (`Z`). The bucket covers `[start, start + granularity)`.
+        quantity:
+          type: integer
+          minimum: 0
+          description: |
+            Sum of `quantity` of the events in the bucket, each event counted once. Stored with
+            arbitrary precision, so it may exceed 2^53 and even 2^63-1; clients must parse it with
+            arbitrary or at least 64-bit integer precision, not as a double.
+        events:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Number of distinct events in the bucket.
+    ErrorCode:
+      type: string
+      description: |
+        Stable machine-readable error code.
+
+        | Code | Status | Meaning |
+        |---|---|---|
+        | `invalid_json` | 400 | The body is not a single JSON object. |
+        | `validation_failed` | 400 | Fields or parameters are invalid; see `details`. |
+        | `range_too_large` | 400 | `GET /v1/usage` range spans more than 1000 buckets. |
+        | `unauthorized` | 401 | Missing or invalid bearer token. |
+        | `not_found` | 404 | Unknown path. |
+        | `method_not_allowed` | 405 | Known path, unsupported method. |
+        | `payload_too_large` | 413 | Body larger than the configured limit. |
+        | `unsupported_media_type` | 415 | `Content-Type` is not `application/json`. |
+        | `internal_error` | 500 | Unexpected server error. Fixed message: `internal error`. |
+        | `overloaded` | 503 | The ingest queue is full. Fixed message: `ingest queue is full, retry later`. |
+        | `commit_timeout` | 503 | The batch was not committed within the wait limit. Fixed message: `commit wait timed out, retry later`. |
+        | `store_unavailable` | 503 | The database is unavailable. Fixed message: `database is unavailable, retry later`. |
+        | `shutting_down` | 503 | The instance is stopping. Fixed message: `the instance is shutting down`. |
+      enum:
+        - invalid_json
+        - validation_failed
+        - range_too_large
+        - unauthorized
+        - not_found
+        - method_not_allowed
+        - payload_too_large
+        - unsupported_media_type
+        - internal_error
+        - overloaded
+        - commit_timeout
+        - store_unavailable
+        - shutting_down
+    DetailCode:
+      type: string
+      description: |
+        Stable code of one validation error.
+
+        | Code | Meaning |
+        |---|---|
+        | `required` | The field or parameter is missing or `null`. |
+        | `unknown_field` | The field or query parameter is not defined by the contract. |
+        | `invalid_type` | Wrong JSON type (a string for `quantity`, a number for `meter`, ...). |
+        | `invalid_format` | Wrong format: pattern, UUID, RFC 3339 date-time, enum value, or a query parameter given more than once. |
+        | `invalid_length` | String or array length outside its bounds (including `events` outside 1..1000). |
+        | `out_of_range` | Number outside its bounds. |
+        | `too_far_in_future` | `occurred_at` is later than the allowed future window. |
+        | `too_old` | `occurred_at` is earlier than the allowed past window. |
+        | `not_aligned` | `from` or `to` is not on a UTC bucket boundary of the granularity. |
+        | `invalid_range` | `to` is not after `from`. |
+      enum:
+        - required
+        - unknown_field
+        - invalid_type
+        - invalid_format
+        - invalid_length
+        - out_of_range
+        - too_far_in_future
+        - too_old
+        - not_aligned
+        - invalid_range
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [field, code, message]
+      properties:
+        index:
+          type: integer
+          minimum: 0
+          maximum: 999
+          description: Index of the event in `events`. Absent for errors not tied to one event (request level, query parameters).
+        field:
+          type: string
+          description: Field name inside the event, a top-level body field (`events`), or a query parameter name.
+          example: quantity
+        code:
+          $ref: '#/components/schemas/DetailCode'
+        message:
+          type: string
+          description: Human-readable text; not stable.
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              $ref: '#/components/schemas/ErrorCode'
+            message:
+              type: string
+              description: Human-readable text; not stable.
+            details:
+              type: array
+              description: |
+                Present only for `validation_failed`. Request-level entries (no `index`) come first,
+                then event entries ordered by `index`.
+                Exactly one entry per invalid event: its first failure in a fixed order. An unknown
+                field first; then the fields in schema order (`event_id`, `tenant_id`, `subject_id`,
+                `meter`, `quantity`, `occurred_at`); per field `required`, then `invalid_type`, then
+                format, length or range (`invalid_format`, `invalid_length`, `out_of_range`,
+                `too_far_in_future`, `too_old`).
+              items:
+                $ref: '#/components/schemas/ErrorDetail'
