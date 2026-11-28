@@ -201,3 +201,40 @@ func TestUsageIgnoresSessionTimeZone(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageRangeEdgesForDayAndMonth(t *testing.T) {
+	s, _ := newStore(t)
+	tenant := testdb.Tenant(t)
+	seed(t, s,
+		ev(tenant, "m", 1, utc(2026, 11, 1, 0, 0)), // exactly on from
+		ev(tenant, "m", 2, utc(2026, 11, 15, 12, 0)),
+		ev(tenant, "m", 4, utc(2026, 12, 1, 0, 0)),    // exactly on to
+		ev(tenant, "m", 8, utc(2026, 10, 31, 23, 59)), // just before from
+	)
+	tests := []struct {
+		name     string
+		g        event.Granularity
+		from, to time.Time
+		want     []want
+	}{
+		{"day", event.Day, utc(2026, 11, 1, 0, 0), utc(2026, 12, 1, 0, 0), []want{
+			{utc(2026, 11, 1, 0, 0), "1", 1}, {utc(2026, 11, 15, 0, 0), "2", 1},
+		}},
+		{"month", event.Month, utc(2026, 11, 1, 0, 0), utc(2026, 12, 1, 0, 0), []want{
+			{utc(2026, 11, 1, 0, 0), "3", 2},
+		}},
+		{"day to the first instant of the next day", event.Day, utc(2026, 11, 30, 0, 0), utc(2026, 12, 1, 0, 0), nil},
+		{"day including the event on to", event.Day, utc(2026, 11, 30, 0, 0), utc(2026, 12, 2, 0, 0), []want{
+			{utc(2026, 12, 1, 0, 0), "4", 1},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := s.Usage(t.Context(), tenant, "m", tt.from, tt.to, tt.g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkBuckets(t, got, tt.want)
+		})
+	}
+}
