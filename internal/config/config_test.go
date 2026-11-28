@@ -1,0 +1,87 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+const validToken = "mock-token-0123456789abcdef0123456789abcdef"
+
+func env(overrides map[string]string) func(string) string {
+	m := map[string]string{ //nolint:gosec // fake credentials of a test fixture
+		"APP_LISTEN_ADDR":           ":8080",
+		"DATABASE_URL":              "postgres://u:p@db:5432/metering?sslmode=disable",
+		"METERING_API_TOKENS":       validToken,
+		"APP_MAX_BODY_BYTES":        "1048576",
+		"APP_OCCURRED_AT_FUTURE":    "5m",
+		"APP_OCCURRED_AT_PAST_DAYS": "31",
+	}
+	for k, v := range overrides {
+		if v == "-" {
+			delete(m, k)
+		} else {
+			m[k] = v
+		}
+	}
+	return func(k string) string { return m[k] }
+}
+
+func TestLoadValid(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"METERING_API_TOKENS": validToken + " , " + validToken + "-2"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ListenAddr != ":8080" || cfg.MaxBodyBytes != 1048576 {
+		t.Errorf("unexpected config: %+v", cfg)
+	}
+	if cfg.OccurredAtFuture != 5*time.Minute || cfg.OccurredAtPast != 31*24*time.Hour {
+		t.Errorf("window: future %v past %v", cfg.OccurredAtFuture, cfg.OccurredAtPast)
+	}
+	if len(cfg.APITokens) != 2 || cfg.APITokens[1] != validToken+"-2" {
+		t.Errorf("tokens: %v", cfg.APITokens)
+	}
+}
+
+func TestLoadErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"missing listen addr", map[string]string{"APP_LISTEN_ADDR": "-"}, "APP_LISTEN_ADDR"},
+		{"missing database url", map[string]string{"DATABASE_URL": "-"}, "DATABASE_URL"},
+		{"bad database url scheme", map[string]string{"DATABASE_URL": "mysql://x/y"}, "DATABASE_URL"},
+		{"missing tokens", map[string]string{"METERING_API_TOKENS": "-"}, "METERING_API_TOKENS"},
+		{"only separators", map[string]string{"METERING_API_TOKENS": " , ,"}, "METERING_API_TOKENS"},
+		{"short token", map[string]string{"METERING_API_TOKENS": "short"}, "at least 32"},
+		{"body bytes not a number", map[string]string{"APP_MAX_BODY_BYTES": "1MiB"}, "APP_MAX_BODY_BYTES"},
+		{"body bytes zero", map[string]string{"APP_MAX_BODY_BYTES": "0"}, "APP_MAX_BODY_BYTES"},
+		{"future not a duration", map[string]string{"APP_OCCURRED_AT_FUTURE": "soon"}, "APP_OCCURRED_AT_FUTURE"},
+		{"future negative", map[string]string{"APP_OCCURRED_AT_FUTURE": "-1m"}, "APP_OCCURRED_AT_FUTURE"},
+		{"past days zero", map[string]string{"APP_OCCURRED_AT_PAST_DAYS": "0"}, "APP_OCCURRED_AT_PAST_DAYS"},
+		{"past days missing", map[string]string{"APP_OCCURRED_AT_PAST_DAYS": "-"}, "APP_OCCURRED_AT_PAST_DAYS"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(env(tt.env))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadReportsEveryProblem(t *testing.T) {
+	_, err := Load(env(map[string]string{"DATABASE_URL": "-", "APP_MAX_BODY_BYTES": "x"}))
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") || !strings.Contains(err.Error(), "APP_MAX_BODY_BYTES") {
+		t.Fatalf("err = %v, want both problems", err)
+	}
+}
+
+func TestLoadErrorNeverContainsTokens(t *testing.T) {
+	_, err := Load(env(map[string]string{"METERING_API_TOKENS": "secret-short"}))
+	if err == nil || strings.Contains(err.Error(), "secret-short") {
+		t.Fatalf("err = %v, must not echo the token", err)
+	}
+}

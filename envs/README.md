@@ -40,6 +40,19 @@ shell environment        (only for keys defined in no file above)
 
 All variables used by compose are required (`${VAR:?}`, ADR 0015); the env files and `secrets.env.example` are the single list of required keys.
 
+## Application variables
+
+The application validates all of them at start and fails with a message naming the variable (`internal/config`).
+
+| Variable | Where | Meaning |
+|---|---|---|
+| `APP_LISTEN_ADDR` | the environment file | Listen address inside the container |
+| `DATABASE_URL` | built in the `local` and `test` overlays; platform secret in `staging` and `production` | PostgreSQL connection string |
+| `METERING_API_TOKENS` | `mock.env` for `local` and `test`; platform secret in `staging` and `production` | Comma-separated application bearer tokens, at least one, each at least 32 characters |
+| `APP_MAX_BODY_BYTES` | the environment file | Body limit of `POST /v1/events` (default 1048576) |
+| `APP_OCCURRED_AT_FUTURE` | the environment file | How far in the future `occurred_at` may be, a Go duration (default `5m`) |
+| `APP_OCCURRED_AT_PAST_DAYS` | the environment file | How many days in the past `occurred_at` may be (default `31`) |
+
 ## Precedence
 
 For a key defined in any loaded file, the file wins over the shell: the Makefile unsets those keys in the environment of every compose call. A key defined in no file passes through from the shell, which is how CI provides staging and production secrets.

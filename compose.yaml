@@ -8,6 +8,10 @@ services:
       context: .
     environment:
       APP_LISTEN_ADDR: ${APP_LISTEN_ADDR:?}
+      METERING_API_TOKENS: ${METERING_API_TOKENS:?}
+      APP_MAX_BODY_BYTES: ${APP_MAX_BODY_BYTES:?}
+      APP_OCCURRED_AT_FUTURE: ${APP_OCCURRED_AT_FUTURE:?}
+      APP_OCCURRED_AT_PAST_DAYS: ${APP_OCCURRED_AT_PAST_DAYS:?}
     depends_on:
       postgres:
         condition: service_healthy
