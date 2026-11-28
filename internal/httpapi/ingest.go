@@ -17,10 +17,7 @@ import (
 	"metering/internal/event"
 )
 
-const (
-	maxEvents   = 1000
-	maxQuantity = 1<<53 - 1
-)
+const maxQuantity = 1<<53 - 1
 
 // IngestLimits are the request limits of POST /v1/events.
 type IngestLimits struct {
@@ -97,7 +94,7 @@ func DecodeEvents(body []byte, lim IngestLimits, now time.Time) ([]event.Event, 
 		requestLevel = append(requestLevel, Detail{Field: "events", Code: DetailRequired, Message: "is required"})
 	case kindArray:
 		_ = json.Unmarshal(raw, &items) // valid by isSingleJSONObject
-		if len(items) < 1 || len(items) > maxEvents {
+		if len(items) < 1 || len(items) > event.MaxPerRequest {
 			requestLevel = append(requestLevel, Detail{Field: "events", Code: DetailInvalidLength, Message: "must contain 1 to 1000 events"})
 			items = nil
 		}

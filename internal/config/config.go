@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"metering/internal/event"
+	"metering/internal/ingest"
 )
 
 // Environment variable names.
@@ -19,6 +22,11 @@ const (
 	EnvMaxBodyBytes    = "APP_MAX_BODY_BYTES"
 	EnvOccurredFuture  = "APP_OCCURRED_AT_FUTURE"
 	EnvOccurredPastDay = "APP_OCCURRED_AT_PAST_DAYS"
+	EnvQueueSize       = "APP_INGEST_QUEUE_SIZE"
+	EnvBatchMaxEvents  = "APP_INGEST_BATCH_MAX_EVENTS"
+	EnvFlushInterval   = "APP_INGEST_FLUSH_INTERVAL"
+	EnvCommitWait      = "APP_INGEST_COMMIT_WAIT"
+	EnvWriteTimeout    = "APP_STORE_WRITE_TIMEOUT"
 )
 
 // MinTokenLength is the minimum length of an application token.
@@ -35,6 +43,8 @@ type Config struct {
 	// OccurredAtFuture and OccurredAtPast bound occurred_at relative to the server clock.
 	OccurredAtFuture time.Duration
 	OccurredAtPast   time.Duration
+	// Ingest holds the queue, batch and timeout settings of the group commit.
+	Ingest ingest.Config
 }
 
 // Load reads and validates the settings through getenv (os.Getenv in production).
@@ -80,6 +90,36 @@ func Load(getenv func(string) string) (Config, error) {
 		fail("%s: %w", EnvOccurredPastDay, err)
 	} else {
 		cfg.OccurredAtPast = time.Duration(days) * 24 * time.Hour
+	}
+
+	if n, err := positiveInt(getenv(EnvQueueSize)); err != nil {
+		fail("%s: %w", EnvQueueSize, err)
+	} else {
+		cfg.Ingest.QueueSize = int(n)
+	}
+
+	// A request is never split across batches, so a batch must hold the largest request.
+	if n, err := positiveInt(getenv(EnvBatchMaxEvents)); err != nil {
+		fail("%s: %w", EnvBatchMaxEvents, err)
+	} else if n < event.MaxPerRequest {
+		fail("%s must be at least %d, the largest request", EnvBatchMaxEvents, event.MaxPerRequest)
+	} else {
+		cfg.Ingest.BatchMaxEvents = int(n)
+	}
+
+	for _, d := range []struct {
+		name string
+		dst  *time.Duration
+	}{
+		{EnvFlushInterval, &cfg.Ingest.FlushInterval},
+		{EnvCommitWait, &cfg.Ingest.CommitWait},
+		{EnvWriteTimeout, &cfg.Ingest.WriteTimeout},
+	} {
+		if v, err := time.ParseDuration(getenv(d.name)); err != nil || v <= 0 {
+			fail("%s must be a positive duration such as 5ms or 2s", d.name)
+		} else {
+			*d.dst = v
+		}
 	}
 
 	if len(errs) > 0 {

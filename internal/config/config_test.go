@@ -4,18 +4,25 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"metering/internal/ingest"
 )
 
 const validToken = "mock-token-0123456789abcdef0123456789abcdef"
 
 func env(overrides map[string]string) func(string) string {
 	m := map[string]string{ //nolint:gosec // fake credentials of a test fixture
-		"APP_LISTEN_ADDR":           ":8080",
-		"DATABASE_URL":              "postgres://u:p@db:5432/metering?sslmode=disable",
-		"METERING_API_TOKENS":       validToken,
-		"APP_MAX_BODY_BYTES":        "1048576",
-		"APP_OCCURRED_AT_FUTURE":    "5m",
-		"APP_OCCURRED_AT_PAST_DAYS": "31",
+		"APP_LISTEN_ADDR":             ":8080",
+		"DATABASE_URL":                "postgres://u:p@db:5432/metering?sslmode=disable",
+		"METERING_API_TOKENS":         validToken,
+		"APP_MAX_BODY_BYTES":          "1048576",
+		"APP_OCCURRED_AT_FUTURE":      "5m",
+		"APP_OCCURRED_AT_PAST_DAYS":   "31",
+		"APP_INGEST_QUEUE_SIZE":       "256",
+		"APP_INGEST_BATCH_MAX_EVENTS": "1000",
+		"APP_INGEST_FLUSH_INTERVAL":   "5ms",
+		"APP_INGEST_COMMIT_WAIT":      "2s",
+		"APP_STORE_WRITE_TIMEOUT":     "5s",
 	}
 	for k, v := range overrides {
 		if v == "-" {
@@ -37,6 +44,16 @@ func TestLoadValid(t *testing.T) {
 	}
 	if cfg.OccurredAtFuture != 5*time.Minute || cfg.OccurredAtPast != 31*24*time.Hour {
 		t.Errorf("window: future %v past %v", cfg.OccurredAtFuture, cfg.OccurredAtPast)
+	}
+	want := ingest.Config{
+		QueueSize:      256,
+		BatchMaxEvents: 1000,
+		FlushInterval:  5 * time.Millisecond,
+		CommitWait:     2 * time.Second,
+		WriteTimeout:   5 * time.Second,
+	}
+	if cfg.Ingest != want {
+		t.Errorf("ingest: %+v, want %+v", cfg.Ingest, want)
 	}
 	if len(cfg.APITokens) != 2 || cfg.APITokens[1] != validToken+"-2" {
 		t.Errorf("tokens: %v", cfg.APITokens)
@@ -61,6 +78,16 @@ func TestLoadErrors(t *testing.T) {
 		{"future negative", map[string]string{"APP_OCCURRED_AT_FUTURE": "-1m"}, "APP_OCCURRED_AT_FUTURE"},
 		{"past days zero", map[string]string{"APP_OCCURRED_AT_PAST_DAYS": "0"}, "APP_OCCURRED_AT_PAST_DAYS"},
 		{"past days missing", map[string]string{"APP_OCCURRED_AT_PAST_DAYS": "-"}, "APP_OCCURRED_AT_PAST_DAYS"},
+		{"queue size missing", map[string]string{"APP_INGEST_QUEUE_SIZE": "-"}, "APP_INGEST_QUEUE_SIZE"},
+		{"queue size zero", map[string]string{"APP_INGEST_QUEUE_SIZE": "0"}, "APP_INGEST_QUEUE_SIZE"},
+		{"batch max missing", map[string]string{"APP_INGEST_BATCH_MAX_EVENTS": "-"}, "APP_INGEST_BATCH_MAX_EVENTS"},
+		{"batch max below a request", map[string]string{"APP_INGEST_BATCH_MAX_EVENTS": "999"}, "at least 1000"},
+		{"flush interval missing", map[string]string{"APP_INGEST_FLUSH_INTERVAL": "-"}, "APP_INGEST_FLUSH_INTERVAL"},
+		{"flush interval zero", map[string]string{"APP_INGEST_FLUSH_INTERVAL": "0s"}, "APP_INGEST_FLUSH_INTERVAL"},
+		{"commit wait not a duration", map[string]string{"APP_INGEST_COMMIT_WAIT": "2"}, "APP_INGEST_COMMIT_WAIT"},
+		{"commit wait negative", map[string]string{"APP_INGEST_COMMIT_WAIT": "-1s"}, "APP_INGEST_COMMIT_WAIT"},
+		{"write timeout missing", map[string]string{"APP_STORE_WRITE_TIMEOUT": "-"}, "APP_STORE_WRITE_TIMEOUT"},
+		{"write timeout zero", map[string]string{"APP_STORE_WRITE_TIMEOUT": "0"}, "APP_STORE_WRITE_TIMEOUT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

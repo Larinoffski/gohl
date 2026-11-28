@@ -4,6 +4,10 @@ package event
 
 import "time"
 
+// MaxPerRequest is the largest number of events in one POST /v1/events request
+// (api/openapi.yaml, IngestRequest.events.maxItems).
+const MaxPerRequest = 1000
+
 // Event is a usage event that passed validation (api/openapi.yaml, schema Event).
 type Event struct {
 	TenantID string
