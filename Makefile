@@ -15,7 +15,7 @@ COMPOSE := env $(addprefix -u ,$(ENV_FILE_KEYS)) docker compose -f compose.yaml 
 	$(addprefix --env-file ,$(ENV_FILES))
 
 .DEFAULT_GOAL := help
-.PHONY: help config build up down ps logs sh test run-test lint fmt hooks
+.PHONY: help config build up migrate down ps logs sh test run-test lint fmt hooks
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -26,8 +26,15 @@ config: ## Validate compose files for ENV
 build: ## Build the app image for ENV
 	$(COMPOSE) build app
 
-up: ## Start services in the background and wait until healthy
+# The dev image has the toolchain, the prod image only the binary (ENTRYPOINT metering).
+MIGRATE_CMD := $(if $(filter local test,$(ENV)),go run ./cmd/metering migrate,migrate)
+
+up: ## Start services in the background and wait until healthy; ENV=local also migrates
 	$(COMPOSE) up -d --wait
+	$(if $(filter local,$(ENV)),@$(MAKE) --no-print-directory ENV=local migrate)
+
+migrate: ## Apply database migrations for ENV (ADR 0037)
+	$(COMPOSE) run --rm app $(MIGRATE_CMD)
 
 down: ## Stop services
 	$(COMPOSE) down
@@ -46,9 +53,10 @@ test: ## Run tests (always ENV=test)
 	@$(MAKE) --no-print-directory ENV=test run-test
 
 # Postgres readiness is awaited by `run` through depends_on: service_healthy.
+# Migrations are applied to the test database first.
 # The stack is stopped afterwards; the exit code is the test run's.
 run-test:
-	@$(COMPOSE) run --rm app go test -race ./...; status=$$?; $(COMPOSE) down; exit $$status
+	@$(COMPOSE) run --rm app sh -ec 'go run ./cmd/metering migrate && go test -race ./...'; status=$$?; $(COMPOSE) down; exit $$status
 
 # Redocly CLI validates the contract (ADR 0036); offline, repository mounted read-only.
 REDOCLY_IMAGE := redocly/cli:2.84.0@sha256:235e87e26283b6b5f7899a82dc31417998273c550eb3eff832af800593aceadc

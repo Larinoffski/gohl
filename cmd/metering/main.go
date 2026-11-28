@@ -2,7 +2,8 @@
 //
 // "metering" starts the HTTP server; "metering healthcheck" probes the running
 // server and exits 0 (healthy) or 1, for container healthchecks in images
-// without a shell or curl.
+// without a shell or curl; "metering migrate" applies the embedded database
+// migrations (ADR 0037) and exits.
 package main
 
 import (
@@ -16,21 +17,41 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"metering/internal/config"
+	"metering/internal/migrate"
 )
 
 const listenAddrEnv = "APP_LISTEN_ADDR"
 
 func main() {
 	var err error
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+	switch {
+	case len(os.Args) > 1 && os.Args[1] == "healthcheck":
 		err = healthcheck()
-	} else {
+	case len(os.Args) > 1 && os.Args[1] == "migrate":
+		err = runMigrate()
+	default:
 		err = serve()
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "metering:", err)
 		os.Exit(1)
 	}
+}
+
+func runMigrate() error {
+	url := os.Getenv(config.EnvDatabaseURL)
+	if url == "" {
+		return fmt.Errorf("%s is required", config.EnvDatabaseURL)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := migrate.Up(ctx, url); err != nil {
+		return err
+	}
+	slog.Info("migrations applied")
+	return nil
 }
 
 func listenAddr() (string, error) {
