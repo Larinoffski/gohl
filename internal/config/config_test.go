@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ const validToken = "mock-token-0123456789abcdef0123456789abcdef"
 func env(overrides map[string]string) func(string) string {
 	m := map[string]string{ //nolint:gosec // fake credentials of a test fixture
 		"APP_LISTEN_ADDR":             ":8080",
+		"APP_INTERNAL_LISTEN_ADDR":    ":9090",
+		"APP_LOG_LEVEL":               "info",
 		"DATABASE_URL":                "postgres://u:p@db:5432/metering?sslmode=disable",
 		"METERING_API_TOKENS":         validToken,
 		"APP_MAX_BODY_BYTES":          "1048576",
@@ -60,6 +63,17 @@ func TestLoadValid(t *testing.T) {
 	}
 }
 
+func TestLoadLogLevels(t *testing.T) {
+	for in, want := range map[string]slog.Level{
+		"debug": slog.LevelDebug, "info": slog.LevelInfo, "warn": slog.LevelWarn, "error": slog.LevelError,
+	} {
+		cfg, err := Load(env(map[string]string{"APP_LOG_LEVEL": in}))
+		if err != nil || cfg.LogLevel != want || cfg.InternalListenAddr != ":9090" {
+			t.Errorf("%s: level %v, internal %q, err %v", in, cfg.LogLevel, cfg.InternalListenAddr, err)
+		}
+	}
+}
+
 func TestLoadErrors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -67,6 +81,11 @@ func TestLoadErrors(t *testing.T) {
 		want string
 	}{
 		{"missing listen addr", map[string]string{"APP_LISTEN_ADDR": "-"}, "APP_LISTEN_ADDR"},
+		{"missing internal listen addr", map[string]string{"APP_INTERNAL_LISTEN_ADDR": "-"}, "APP_INTERNAL_LISTEN_ADDR"},
+		{"internal listen addr without a port", map[string]string{"APP_INTERNAL_LISTEN_ADDR": "localhost"}, "APP_INTERNAL_LISTEN_ADDR"},
+		{"internal listen addr equals the public one", map[string]string{"APP_INTERNAL_LISTEN_ADDR": ":8080"}, "APP_INTERNAL_LISTEN_ADDR must differ from APP_LISTEN_ADDR"},
+		{"missing log level", map[string]string{"APP_LOG_LEVEL": "-"}, "APP_LOG_LEVEL"},
+		{"unknown log level", map[string]string{"APP_LOG_LEVEL": "trace"}, "APP_LOG_LEVEL"},
 		{"missing database url", map[string]string{"DATABASE_URL": "-"}, "DATABASE_URL"},
 		{"bad database url scheme", map[string]string{"DATABASE_URL": "mysql://x/y"}, "DATABASE_URL"},
 		{"missing tokens", map[string]string{"METERING_API_TOKENS": "-"}, "METERING_API_TOKENS"},

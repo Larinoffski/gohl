@@ -5,6 +5,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -17,6 +19,8 @@ import (
 // Environment variable names.
 const (
 	EnvListenAddr      = "APP_LISTEN_ADDR"
+	EnvInternalAddr    = "APP_INTERNAL_LISTEN_ADDR"
+	EnvLogLevel        = "APP_LOG_LEVEL"
 	EnvDatabaseURL     = "DATABASE_URL"
 	EnvAPITokens       = "METERING_API_TOKENS" //nolint:gosec // a variable name, not a credential
 	EnvMaxBodyBytes    = "APP_MAX_BODY_BYTES"
@@ -34,7 +38,12 @@ const MinTokenLength = 32
 
 // Config holds the validated settings.
 type Config struct {
-	ListenAddr  string
+	ListenAddr string
+	// InternalListenAddr is the address of the internal server with /metrics and
+	// pprof. It is never published (ADR 0038).
+	InternalListenAddr string
+	// LogLevel is the minimum level of the slog JSON log.
+	LogLevel    slog.Level
 	DatabaseURL string
 	// APITokens are the accepted application bearer tokens (ADR 0032). Never log them.
 	APITokens []string
@@ -59,6 +68,19 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.ListenAddr = getenv(EnvListenAddr)
 	if cfg.ListenAddr == "" {
 		fail("%s is required", EnvListenAddr)
+	}
+
+	cfg.InternalListenAddr = getenv(EnvInternalAddr)
+	if _, _, err := net.SplitHostPort(cfg.InternalListenAddr); err != nil {
+		fail("%s must be a host:port address such as :9090", EnvInternalAddr)
+	} else if cfg.InternalListenAddr == cfg.ListenAddr {
+		fail("%s must differ from %s", EnvInternalAddr, EnvListenAddr)
+	}
+
+	if level, ok := logLevels[getenv(EnvLogLevel)]; ok {
+		cfg.LogLevel = level
+	} else {
+		fail("%s must be one of debug, info, warn, error", EnvLogLevel)
 	}
 
 	cfg.DatabaseURL = getenv(EnvDatabaseURL)
@@ -133,6 +155,11 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
+}
+
+// logLevels are the accepted values of APP_LOG_LEVEL.
+var logLevels = map[string]slog.Level{
+	"debug": slog.LevelDebug, "info": slog.LevelInfo, "warn": slog.LevelWarn, "error": slog.LevelError,
 }
 
 // Upper bounds of the integer settings: realistic limits that also keep

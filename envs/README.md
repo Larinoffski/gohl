@@ -47,6 +47,8 @@ The application validates all of them at start and fails with a message naming t
 | Variable | Where | Meaning |
 |---|---|---|
 | `APP_LISTEN_ADDR` | the environment file | Listen address inside the container |
+| `APP_INTERNAL_LISTEN_ADDR` | the environment file | Listen address of the internal server with `/metrics` and `/debug/pprof/`, inside the container; differs from `APP_LISTEN_ADDR`. Never published in compose (ADR 0038) |
+| `APP_LOG_LEVEL` | the environment file | Minimum level of the JSON log: `debug`, `info`, `warn` or `error` (ADR 0040) |
 | `DATABASE_URL` | built in the `local` and `test` overlays; platform secret in `staging` and `production` | PostgreSQL connection string |
 | `METERING_API_TOKENS` | `mock.env` for `local` and `test`; platform secret in `staging` and `production` | Comma-separated application bearer tokens, at least one, each at least 32 characters |
 | `APP_MAX_BODY_BYTES` | the environment file | Body limit of `POST /v1/events`, at most 67108864 (64 MiB) (default 1048576) |
