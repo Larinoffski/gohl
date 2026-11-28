@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"metering/internal/event"
+	"metering/internal/ingest"
 )
 
 func TestHealthz(t *testing.T) {
@@ -26,7 +29,16 @@ func TestHealthz(t *testing.T) {
 	}
 }
 
-func TestUnknownRoutesUseTheErrorEnvelope(t *testing.T) {
+// offlineHandler is the full handler with an ingester that never reaches a database.
+func offlineHandler(t *testing.T) http.Handler {
+	t.Helper()
+	cfg := testConfig()
+	in := ingest.New(func(context.Context, []event.Event) error { return nil }, cfg.Ingest)
+	t.Cleanup(func() { _ = in.Shutdown(context.Background()) })
+	return newHandler(cfg, in)
+}
+
+func TestRoutingAndAuthenticationOrder(t *testing.T) {
 	tests := []struct {
 		method, path string
 		want         int
@@ -34,11 +46,15 @@ func TestUnknownRoutesUseTheErrorEnvelope(t *testing.T) {
 	}{
 		{http.MethodGet, "/nope", http.StatusNotFound, `"code":"not_found"`},
 		{http.MethodPost, "/healthz", http.StatusMethodNotAllowed, `"code":"method_not_allowed"`},
+		// Routing comes before authentication: an unsupported method is 405 without a token.
+		{http.MethodGet, "/v1/events", http.StatusMethodNotAllowed, `"code":"method_not_allowed"`},
+		{http.MethodPost, "/v1/events", http.StatusUnauthorized, `"code":"unauthorized"`},
 	}
+	h := offlineHandler(t)
 	for _, tt := range tests {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, nil)
-		newHandler().ServeHTTP(rec, req)
+		h.ServeHTTP(rec, req)
 		if rec.Code != tt.want || !strings.Contains(rec.Body.String(), tt.code) {
 			t.Errorf("%s %s: %d %s", tt.method, tt.path, rec.Code, rec.Body.String())
 		}
