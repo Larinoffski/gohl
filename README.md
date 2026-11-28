@@ -20,10 +20,47 @@ The app is published on `127.0.0.1:3200` only; Postgres is not published.
 
 Environments and secrets: [envs/README.md](envs/README.md). `make help` lists all targets.
 
+## API
+
+The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). At this stage only `GET /healthz` is implemented; the other endpoints are designed, not built yet.
+
+`/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032).
+
+Ingest events (1 to 1000 per request; `200` is sent after the events are committed):
+
+```sh
+curl -i -X POST http://127.0.0.1:3200/v1/events \
+  -H "Authorization: Bearer $METERING_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"events":[{"event_id":"01936f2e-6b7a-7c3d-9a41-2f5e8b0c4d17","tenant_id":"acme","meter":"search_request","quantity":1,"occurred_at":"2026-11-28T09:15:04Z"}]}'
+# 200 {"accepted":1}
+```
+
+Read usage (`from` inclusive, `to` exclusive, UTC buckets):
+
+```sh
+curl -i -G http://127.0.0.1:3200/v1/usage \
+  -H "Authorization: Bearer $METERING_TOKEN" \
+  --data-urlencode tenant_id=acme --data-urlencode meter=search_request \
+  --data-urlencode from=2026-11-01T00:00:00Z --data-urlencode to=2026-12-01T00:00:00Z \
+  --data-urlencode granularity=day
+```
+
+Probes, unauthenticated:
+
+```sh
+curl -i http://127.0.0.1:3200/healthz   # 200: the process is alive
+curl -i http://127.0.0.1:3200/readyz    # 200: ready; 503: database unreachable or shutting down
+```
+
+Retry on `503`, other `5xx` and timeouts with the same `event_id`s, honouring `Retry-After`; do not retry `400`, `401`, `413`, `415`.
+
 ## Project structure
 
 ```
+api/openapi.yaml  the HTTP API contract
 cmd/metering/     the binary: HTTP server and the `healthcheck` subcommand
+redocly.yaml      OpenAPI lint rules for `make lint`
 Dockerfile        targets: dev (toolchain, linters, host user) and prod (static binary, distroless, non-root)
 compose.yaml      services app and postgres; compose.<env>.yaml overlays per environment
 envs/             per-environment configuration
@@ -40,7 +77,7 @@ All commands run in Docker through `make`:
 | `make build` | Build the app image (`dev` target for `local`/`test`, `prod` for `staging`/`production`) |
 | `make up` / `make down` | Start the stack and wait until healthy / stop it |
 | `make test` | `go test -race ./...` in the `test` environment (separate database), whatever `ENV` is |
-| `make lint` | `gofmt` check, `go vet`, `golangci-lint`, `govulncheck` |
+| `make lint` | Redocly CLI on `api/openapi.yaml`, `gofmt` check, `go vet`, `golangci-lint`, `govulncheck` |
 | `make fmt` | `gofmt -w .` |
 | `make hooks` | Install `.githooks/pre-commit`, which runs `make lint` and `make test` |
 | `make config ENV=<env>` | Validate the compose files; `staging` and `production` need `DATABASE_URL` in the shell |
