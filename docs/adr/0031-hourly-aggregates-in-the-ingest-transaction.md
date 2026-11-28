@@ -16,6 +16,7 @@ Accepted
 
 - Table `usage_hourly`, primary key `(tenant_id, meter, bucket)`, columns `quantity` and `events`; `bucket` is the start of the UTC hour (ADR 0033).
 - In the batch transaction, the rows actually inserted (ADR 0030) are summed per key and upserted into `usage_hourly`. A duplicate is never inserted, so it never changes an aggregate.
+- `usage_hourly.quantity` is PostgreSQL `numeric` (arbitrary precision), so no sum of valid events can overflow and fail a batch.
 - `day` and `month` are computed at read time by summing hourly rows.
 
 ## Alternatives considered

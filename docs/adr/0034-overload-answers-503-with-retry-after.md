@@ -14,7 +14,7 @@ With responses after commit (ADR 0029), a slow or stopped database backs request
 
 ## Decision
 
-- The ingest queue is bounded. When it is full, or a request's commit wait exceeds its timeout, or the database is unavailable, or the instance is shutting down, the service answers `503` with a `Retry-After` header in seconds.
+- The ingest queue is bounded. When it is full, or a request's commit wait exceeds its timeout, or the database is unavailable, or the instance is shutting down, the service answers `503` on `/v1/*` with a `Retry-After` header in seconds. `/readyz` answers `503` without `Retry-After`: probes are polled by an orchestrator on its own schedule.
 - The error code tells the cause: `overloaded`, `commit_timeout`, `store_unavailable`, `shutting_down`. Clients treat them alike: retry with the same body after `Retry-After`.
 - `429` is not used in the MVP. It is reserved for future per-tenant limits, where the cause is the caller, not the service.
 
