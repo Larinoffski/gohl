@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -129,7 +131,8 @@ func TestParseUsageValidationFailed(t *testing.T) {
 		{"granularity repeated", usageQuery() + "&granularity=day", []string{"granularity:invalid_format"}},
 		{"repeated empty and value", usageQuery("meter", "") + "&meter=m", []string{"meter:invalid_format"}},
 		{"unknown parameter", usageQuery("colour", "crimson"), []string{"colour:unknown_field"}},
-		{"unknown parameters sorted first", usageQuery("zeta", "1", "alpha", "2", "-meter"), []string{"alpha:unknown_field", "zeta:unknown_field", "meter:required"}},
+		{"only the first unknown parameter by name is reported", usageQuery("zeta", "1", "alpha", "2", "-meter"), []string{"alpha:unknown_field", "meter:required"}},
+		{"unknown parameter name is truncated", usageQuery(strings.Repeat("x", 200), "1"), []string{strings.Repeat("x", 128) + ":unknown_field"}},
 		{"unknown parameter with empty value", usageQuery("colour", ""), []string{"colour:unknown_field"}},
 		{"parameter names are case-sensitive", usageQuery("Tenant_Id", "acme"), []string{"Tenant_Id:unknown_field"}},
 		{"tenant_id bad character", usageQuery("tenant_id", "ac me"), []string{"tenant_id:invalid_format"}},
@@ -158,6 +161,8 @@ func TestParseUsageValidationFailed(t *testing.T) {
 		{"to before from", usageQuery("from", "2026-12-01T00:00:00Z", "to", "2026-11-01T00:00:00Z"), []string{"to:invalid_range"}},
 		{"to before from and not aligned", usageQuery("from", "2026-12-01T00:00:00Z", "to", "2026-11-01T01:00:00Z"), []string{"to:not_aligned", "to:invalid_range"}},
 		{"invalid range does not need a valid granularity", usageQuery("granularity", "week", "to", "2026-10-01T00:00:00Z"), []string{"granularity:invalid_format", "to:invalid_range"}},
+		{"year below 0001 in UTC", usageQuery("granularity", "hour", "from", "0001-01-01T00:00:00+01:00", "to", "0001-01-02T00:00:00Z"), []string{"from:invalid_format"}},
+		{"year above 9999 in UTC", usageQuery("granularity", "hour", "from", "9999-12-31T00:00:00Z", "to", "9999-12-31T23:00:00-01:00"), []string{"to:invalid_format"}},
 		{"alignment is skipped for an invalid granularity", usageQuery("granularity", "week", "from", "2026-11-01T01:00:00Z"), []string{"granularity:invalid_format"}},
 		{"validation_failed outranks range_too_large", usageQuery("tenant_id", "a b", "from", "2020-01-01T00:00:00Z", "granularity", "hour"), []string{"tenant_id:invalid_format"}},
 		{"unknown parameter outranks range_too_large", usageQuery("colour", "red", "granularity", "hour"), []string{"colour:unknown_field"}},
@@ -211,7 +216,9 @@ func TestParseUsageRangeTooLarge(t *testing.T) {
 		{"month limit", "month", "2026-01-01T00:00:00Z", "2109-05-01T00:00:00Z", false, "1000 months"},
 		{"month limit+1", "month", "2026-01-01T00:00:00Z", "2109-06-01T00:00:00Z", true, "1001 months"},
 		{"month across year end", "month", "2026-11-01T00:00:00Z", "2027-02-01T00:00:00Z", false, "3 months"},
-		{"day across DST in an offset is still UTC days", "day", "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z", false, "31 days"},
+		{"day count ignores the offset of the input", "day", "2026-03-01T03:00:00+03:00", "2026-04-01T03:00:00+03:00", false, "31 UTC days"},
+		{"month across leap February", "month", "2028-01-01T00:00:00Z", "2028-04-01T00:00:00Z", false, "3 months"},
+		{"day 2028-02-28 to 2028-03-01 is two days", "day", "2028-02-28T00:00:00Z", "2028-03-01T00:00:00Z", false, "2 days"},
 		{"whole supported range", "hour", "0001-01-01T00:00:00Z", "9999-12-31T00:00:00Z", true, "overflowing duration"},
 	}
 	for _, tt := range tests {
@@ -319,5 +326,71 @@ func TestUsageHandlerStoreFailure(t *testing.T) {
 	}
 	if got := rec.Header().Get("Retry-After"); got != "1" {
 		t.Errorf("Retry-After = %q, want 1", got)
+	}
+}
+
+func TestBucketCountAcrossLeapYear(t *testing.T) {
+	tests := []struct {
+		g        event.Granularity
+		from, to time.Time
+		want     int64
+	}{
+		{event.Day, time.Date(2028, 2, 28, 0, 0, 0, 0, time.UTC), time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC), 2},
+		{event.Day, time.Date(2027, 2, 28, 0, 0, 0, 0, time.UTC), time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC), 1},
+		{event.Day, time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2029, 1, 1, 0, 0, 0, 0, time.UTC), 366},
+		{event.Month, time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2028, 4, 1, 0, 0, 0, 0, time.UTC), 3},
+		{event.Month, time.Date(2028, 2, 1, 0, 0, 0, 0, time.UTC), time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC), 1},
+		{event.Hour, time.Date(2028, 2, 28, 0, 0, 0, 0, time.UTC), time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC), 48},
+	}
+	for _, tt := range tests {
+		if got := bucketCount(tt.from, tt.to, tt.g); got != tt.want {
+			t.Errorf("%s %v..%v: %d buckets, want %d", tt.g, tt.from, tt.to, got, tt.want)
+		}
+	}
+}
+
+func TestUsageHandlerEchoesNonUTCBoundsInUTC(t *testing.T) {
+	h := UsageHandler(func(context.Context, string, string, time.Time, time.Time, event.Granularity) ([]event.Bucket, error) {
+		return nil, nil
+	}, time.Second)
+	rec := usageRequest(t, h, usageQuery("from", "2026-11-01T03:00:00+03:00", "to", "2026-11-30T21:00:00-03:00"))
+	if want := `"from":"2026-11-01T00:00:00Z","to":"2026-12-01T00:00:00Z","buckets":[]}` + "\n"; rec.Code != http.StatusOK || !strings.HasSuffix(rec.Body.String(), want) {
+		t.Fatalf("got %d %s, want 200 ... %s", rec.Code, rec.Body.String(), want)
+	}
+}
+
+type captureHandler struct {
+	slog.Handler
+	levels *[]slog.Level
+}
+
+func (c captureHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (c captureHandler) Handle(_ context.Context, r slog.Record) error {
+	*c.levels = append(*c.levels, r.Level)
+	return nil
+}
+
+func TestUsageHandlerLogLevelOfReadFailure(t *testing.T) {
+	var levels []slog.Level
+	old := slog.Default()
+	slog.SetDefault(slog.New(captureHandler{slog.NewTextHandler(io.Discard, nil), &levels}))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	h := UsageHandler(func(context.Context, string, string, time.Time, time.Time, event.Granularity) ([]event.Bucket, error) {
+		return nil, errors.New("boom")
+	}, time.Second)
+
+	usageRequest(t, h, usageQuery())
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(cancelled, http.MethodGet, "/v1/usage?"+usageQuery(), nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("cancelled client: status %d, want 503", rec.Code)
+	}
+	if want := []slog.Level{slog.LevelError, slog.LevelDebug}; !reflect.DeepEqual(levels, want) {
+		t.Errorf("levels = %v, want %v", levels, want)
 	}
 }

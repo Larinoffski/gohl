@@ -43,15 +43,16 @@ func ParseUsage(rawQuery string) (UsageQuery, *Failure) {
 		q       UsageQuery
 		raw     = map[string]string{}
 	)
+	// Only the first unknown parameter by name is reported: the names are client input.
 	var unknown []string
 	for name := range values {
 		if !isUsageParam(name) {
 			unknown = append(unknown, name)
 		}
 	}
-	sort.Strings(unknown)
-	for _, name := range unknown {
-		details = append(details, Detail{Field: fieldName(name), Code: DetailUnknownField, Message: "unknown parameter"})
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		details = append(details, Detail{Field: fieldName(unknown[0]), Code: DetailUnknownField, Message: "unknown parameter"})
 	}
 
 	ok := map[string]bool{}
@@ -131,8 +132,9 @@ func checkUsageParam(name, s string) *Detail {
 	case "meter":
 		return checkMeter(s)
 	case "from", "to":
-		if _, err := time.Parse(time.RFC3339, s); err != nil {
-			return &Detail{Field: name, Code: DetailInvalidFormat, Message: "must be an RFC 3339 date-time with an offset"}
+		// The year is checked after conversion to UTC: the response echoes UTC, which has four digits.
+		if t, err := time.Parse(time.RFC3339, s); err != nil || t.UTC().Year() < 1 || t.UTC().Year() > 9999 {
+			return &Detail{Field: name, Code: DetailInvalidFormat, Message: "must be an RFC 3339 date-time with an offset, in the years 0001 to 9999 UTC"}
 		}
 	case "granularity":
 		switch event.Granularity(s) {
@@ -206,7 +208,12 @@ func UsageHandler(read UsageReader, timeout time.Duration) http.Handler {
 		defer cancel()
 		buckets, err := read(ctx, q.TenantID, q.Meter, q.From, q.To, q.Granularity)
 		if err != nil {
-			slog.Error("usage read failed", "err", err)
+			// A client that went away is not a store problem.
+			level := slog.LevelError
+			if r.Context().Err() != nil {
+				level = slog.LevelDebug
+			}
+			slog.Log(r.Context(), level, "usage read failed", "err", err)
 			WriteError(w, CodeStoreUnavailable)
 			return
 		}
