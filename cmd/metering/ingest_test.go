@@ -4,7 +4,6 @@ package main
 // store against the compose PostgreSQL (ADR 0025).
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 
 	"metering/internal/config"
 	"metering/internal/ingest"
-	"metering/internal/store"
 	"metering/internal/testdb"
 )
 
@@ -45,15 +43,8 @@ func testConfig() config.Config {
 // newServer serves the full handler with an ingester writing to pool.
 func newServer(t *testing.T, pool *pgxpool.Pool) *httptest.Server {
 	t.Helper()
-	cfg := testConfig()
-	st := store.New(pool)
-	in := ingest.New(st.WriteBatch, cfg.Ingest)
-	t.Cleanup(func() {
-		if err := in.Shutdown(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	srv := httptest.NewServer(newHandler(cfg, in, st.Usage))
+	a, _, _ := testApp(t, pool)
+	srv := httptest.NewServer(a.public)
 	t.Cleanup(srv.Close)
 	return srv
 }

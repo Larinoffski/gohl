@@ -13,14 +13,18 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"metering/internal/config"
 	"metering/internal/httpapi"
 	"metering/internal/ingest"
+	"metering/internal/logging"
+	"metering/internal/metrics"
 	"metering/internal/migrate"
 	"metering/internal/store"
 )
@@ -84,10 +88,15 @@ func serve() error {
 		return fmt.Errorf("database is unreachable: %w", err)
 	}
 
-	in := ingest.New(st.WriteBatch, cfg.Ingest)
+	logger := logging.New(os.Stdout, cfg.LogLevel)
+	slog.SetDefault(logger)
+	// shuttingDown is set when the shutdown starts: /readyz then answers 503 shutting_down.
+	shuttingDown := new(atomic.Bool)
+	a := newApp(cfg, st, logger, shuttingDown)
+	in := a.ingester
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           newHandler(cfg, in, st.Usage),
+		Handler:           a.public,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		// Counted from the end of the headers: the body, the commit wait, the answer.
@@ -96,13 +105,25 @@ func serve() error {
 		MaxHeaderBytes: maxHeaderBytes,
 	}
 
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	slog.Info("listening", "addr", cfg.ListenAddr)
+	// The internal server has no write timeout: a CPU profile streams for its whole duration.
+	internalSrv := &http.Server{
+		Addr:              cfg.InternalListenAddr,
+		Handler:           a.internal,
+		ReadHeaderTimeout: readHeaderTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+	}
 
-	var serveErr error
+	errc := make(chan error, 1)
+	internalErrc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	go func() { internalErrc <- internalSrv.ListenAndServe() }()
+	slog.Info("listening", "addr", cfg.ListenAddr, "internal_addr", cfg.InternalListenAddr)
+
+	var serveErr, internalErr error
 	select {
 	case serveErr = <-errc:
+	case err := <-internalErrc:
+		internalErr = fmt.Errorf("internal server: %w", err)
 	case <-ctx.Done():
 	}
 	// Stop order: the server (in-flight requests wait for their commits), then the
@@ -119,7 +140,10 @@ func serve() error {
 	// The last batch may still be waiting for its timer and then for its write.
 	flushCtx, cancel := context.WithTimeout(context.Background(), cfg.Ingest.CommitWait+cfg.Ingest.WriteTimeout)
 	defer cancel()
-	return errors.Join(serveErr, in.Shutdown(flushCtx))
+	err = in.Shutdown(flushCtx)
+	// The internal server stays up until the end, so that the drain can be watched.
+	_ = internalSrv.Close()
+	return errors.Join(serveErr, internalErr, err)
 }
 
 // Server limits. The body of POST /v1/events is limited by APP_MAX_BODY_BYTES (1 MiB);
@@ -132,10 +156,46 @@ const (
 	shutdownTimeout   = 10 * time.Second
 )
 
+// app is the wired service: the public handler, the internal handler and what they share.
+type app struct {
+	public, internal http.Handler
+	ingester         *ingest.Ingester
+	metrics          *metrics.Metrics
+}
+
+// newApp wires the store, the ingester with its metrics, and both handlers.
+// Whoever starts the shutdown sets shuttingDown, which /readyz reports.
+func newApp(cfg config.Config, st *store.Store, logger *slog.Logger, shuttingDown *atomic.Bool) *app {
+	m := metrics.New()
+	in := ingest.NewWithHooks(st.WriteBatch, cfg.Ingest, m.IngestHooks())
+	m.ObserveQueue(in.QueueDepth, in.QueueCapacity())
+	obs := observability{Logger: logger, Metrics: m, Ping: st.Ping, ShuttingDown: shuttingDown}
+	return &app{
+		public:   newHandler(cfg, in, st.Usage, obs),
+		internal: newInternalHandler(m),
+		ingester: in,
+		metrics:  m,
+	}
+}
+
+// observability is what the public handler reports to: the request log, the metrics
+// and the readiness inputs.
+type observability struct {
+	Logger       *slog.Logger
+	Metrics      *metrics.Metrics
+	Ping         func(context.Context) error
+	ShuttingDown *atomic.Bool
+}
+
+// readyPingTimeout bounds the database ping of /readyz: a probe must answer quickly.
+const readyPingTimeout = 2 * time.Second
+
 // newHandler is the routed mux with 404 and 405 in the error envelope;
 // /v1/* routes are authenticated. A usage read runs with the store timeout
 // APP_STORE_TIMEOUT: one database deadline for every statement the service issues.
-func newHandler(cfg config.Config, in *ingest.Ingester, readUsage httpapi.UsageReader) http.Handler {
+// The outermost middleware logs and measures every request. The mux holds no
+// /metrics and no pprof: those live on the internal server only (ADR 0038).
+func newHandler(cfg config.Config, in *ingest.Ingester, readUsage httpapi.UsageReader, obs observability) http.Handler {
 	auth := httpapi.Authenticate(cfg.APITokens)
 	limits := httpapi.IngestLimits{
 		MaxBodyBytes: cfg.MaxBodyBytes,
@@ -143,9 +203,23 @@ func newHandler(cfg config.Config, in *ingest.Ingester, readUsage httpapi.UsageR
 		Past:         cfg.OccurredAtPast,
 	}
 	mux := newMux()
+	mux.Handle("GET /readyz", httpapi.ReadyzHandler(obs.Ping, obs.ShuttingDown, readyPingTimeout))
 	mux.Handle("POST /v1/events", auth(httpapi.IngestHandler(in, limits)))
-	mux.Handle("GET /v1/usage", auth(httpapi.UsageHandler(readUsage, cfg.Ingest.WriteTimeout)))
-	return httpapi.EnvelopeRouting(mux)
+	mux.Handle("GET /v1/usage", auth(httpapi.UsageHandler(obs.Metrics.TimeUsage(readUsage), cfg.Ingest.WriteTimeout)))
+	return httpapi.Observe(obs.Logger, obs.Metrics.ObserveRequest)(httpapi.EnvelopeRouting(mux))
+}
+
+// newInternalHandler serves /metrics and pprof. Handlers are registered by name:
+// importing net/http/pprof also registers on http.DefaultServeMux, which no server uses.
+func newInternalHandler(m *metrics.Metrics) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", m.Handler())
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return mux
 }
 
 func newMux() *http.ServeMux {
