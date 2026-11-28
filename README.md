@@ -24,7 +24,7 @@ Environments and secrets: [envs/README.md](envs/README.md). `make help` lists al
 
 The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). At this stage only `GET /healthz` is implemented; the other endpoints are designed, not built yet.
 
-`/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032).
+`/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032). `$METERING_TOKEN` below is the application token configured for the service, see [envs/README.md](envs/README.md).
 
 Ingest events (1 to 1000 per request; `200` is sent after the events are committed):
 
@@ -32,7 +32,7 @@ Ingest events (1 to 1000 per request; `200` is sent after the events are committ
 curl -i -X POST http://127.0.0.1:3200/v1/events \
   -H "Authorization: Bearer $METERING_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"events":[{"event_id":"01936f2e-6b7a-7c3d-9a41-2f5e8b0c4d17","tenant_id":"acme","meter":"search_request","quantity":1,"occurred_at":"2026-11-28T09:15:04Z"}]}'
+  -d '{"events":[{"event_id":"01936f2e-6b7a-7c3d-9a41-2f5e8b0c4d17","tenant_id":"acme","meter":"search_request","quantity":1,"occurred_at":"'"$(date -u +%FT%TZ)"'"}]}'
 # 200 {"accepted":1}
 ```
 
