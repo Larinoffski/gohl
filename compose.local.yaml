@@ -1,2 +1,19 @@
 # Overlay for ENV=local. Local development.
-services: {}
+services:
+  app:
+    build:
+      target: dev
+    user: ${HOST_UID:?}:${HOST_GID:?}
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}?sslmode=disable
+    volumes:
+      - .:/src
+      - go-cache:/cache
+    ports:
+      - 127.0.0.1:${APP_HOST_PORT:?}:8080
+
+  postgres:
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}

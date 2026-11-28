@@ -21,6 +21,7 @@ CLAUDE.local.md
 
 # Repo tooling and docs, not needed in images
 .github
+.githooks
 docs
 envs
 compose*.yaml

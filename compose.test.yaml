@@ -1,2 +1,22 @@
-# Overlay for ENV=test. Test run.
-services: {}
+# Overlay for ENV=test. Test run: no published ports, a separate database (POSTGRES_DB in envs/test.env).
+services:
+  app:
+    build:
+      target: dev
+    user: ${HOST_UID:?}:${HOST_GID:?}
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}?sslmode=disable
+    volumes:
+      - .:/src
+      - go-cache:/cache
+
+  postgres:
+    # In memory: every run starts with an empty database, and the data volume of local
+    # (initialised with POSTGRES_DB of envs/local.env) is not shared with this one.
+    volumes: !override
+      - type: tmpfs
+        target: /var/lib/postgresql
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}

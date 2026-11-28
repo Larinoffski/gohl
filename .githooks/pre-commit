@@ -1,0 +1,5 @@
+#!/bin/sh
+# Pre-commit gate (ADR 0021). Installed by `make hooks`.
+set -e
+make lint
+make test
