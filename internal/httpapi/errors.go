@@ -118,3 +118,7 @@ func writeEnvelope(w http.ResponseWriter, status int, code ErrorCode, message st
 	// The client may be gone; there is nobody to report a write error to.
 	_ = json.NewEncoder(w).Encode(b)
 }
+func failure(code ErrorCode) *Failure {
+	spec := fixed[code]
+	return &Failure{Status: spec.status, Code: code, Message: spec.message}
+}
