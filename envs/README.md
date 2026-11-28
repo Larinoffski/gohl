@@ -49,13 +49,13 @@ The application validates all of them at start and fails with a message naming t
 | `APP_LISTEN_ADDR` | the environment file | Listen address inside the container |
 | `DATABASE_URL` | built in the `local` and `test` overlays; platform secret in `staging` and `production` | PostgreSQL connection string |
 | `METERING_API_TOKENS` | `mock.env` for `local` and `test`; platform secret in `staging` and `production` | Comma-separated application bearer tokens, at least one, each at least 32 characters |
-| `APP_MAX_BODY_BYTES` | the environment file | Body limit of `POST /v1/events` (default 1048576) |
+| `APP_MAX_BODY_BYTES` | the environment file | Body limit of `POST /v1/events`, at most 67108864 (64 MiB) (default 1048576) |
 | `APP_OCCURRED_AT_FUTURE` | the environment file | How far in the future `occurred_at` may be, a Go duration (default `5m`) |
-| `APP_OCCURRED_AT_PAST_DAYS` | the environment file | How many days in the past `occurred_at` may be (default `31`) |
-| `APP_INGEST_QUEUE_SIZE` | the environment file | Capacity of the ingest queue, in requests; a full queue answers `503 overloaded` (default `256`) |
-| `APP_INGEST_BATCH_MAX_EVENTS` | the environment file | A batch closes when the next request would exceed this many events; at least 1000, the largest request (default `1000`) |
-| `APP_INGEST_FLUSH_INTERVAL` | the environment file | A batch closes this long after its first request was queued, a Go duration (default `5ms`) |
-| `APP_INGEST_COMMIT_WAIT` | the environment file | How long a request waits for its commit before `503 commit_timeout`, a Go duration (default `2s`) |
+| `APP_OCCURRED_AT_PAST_DAYS` | the environment file | How many days in the past `occurred_at` may be, at most 3650 (default `31`) |
+| `APP_INGEST_QUEUE_SIZE` | the environment file | Capacity of the ingest queue, in requests; a full queue answers `503 overloaded`; at most 100000 (default `256`) |
+| `APP_INGEST_BATCH_MAX_EVENTS` | the environment file | A batch closes when the next request would exceed this many events; at least 1000, the largest request, at most 100000 (default `1000`) |
+| `APP_INGEST_FLUSH_INTERVAL` | the environment file | A batch closes this long after its first request was queued, a Go duration, shorter than `APP_INGEST_COMMIT_WAIT` (default `5ms`) |
+| `APP_INGEST_COMMIT_WAIT` | the environment file | How long a request waits for its commit before `503 commit_timeout`, a Go duration (default `2s`). It may be shorter than `APP_STORE_WRITE_TIMEOUT` on purpose: the client gets the `503` early while the write may still land, and its retry is deduplicated |
 | `APP_STORE_WRITE_TIMEOUT` | the environment file | Timeout of one batch write to PostgreSQL, a Go duration (default `5s`) |
 
 ## Precedence

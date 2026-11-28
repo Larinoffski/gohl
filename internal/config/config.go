@@ -74,7 +74,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg.APITokens = tokens
 
-	if n, err := positiveInt(getenv(EnvMaxBodyBytes)); err != nil {
+	if n, err := intUpTo(getenv(EnvMaxBodyBytes), maxBodyBytes); err != nil {
 		fail("%s: %w", EnvMaxBodyBytes, err)
 	} else {
 		cfg.MaxBodyBytes = n
@@ -86,20 +86,20 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.OccurredAtFuture = d
 	}
 
-	if days, err := positiveInt(getenv(EnvOccurredPastDay)); err != nil {
+	if days, err := intUpTo(getenv(EnvOccurredPastDay), maxPastDays); err != nil {
 		fail("%s: %w", EnvOccurredPastDay, err)
 	} else {
 		cfg.OccurredAtPast = time.Duration(days) * 24 * time.Hour
 	}
 
-	if n, err := positiveInt(getenv(EnvQueueSize)); err != nil {
+	if n, err := intUpTo(getenv(EnvQueueSize), maxQueueSize); err != nil {
 		fail("%s: %w", EnvQueueSize, err)
 	} else {
 		cfg.Ingest.QueueSize = int(n)
 	}
 
 	// A request is never split across batches, so a batch must hold the largest request.
-	if n, err := positiveInt(getenv(EnvBatchMaxEvents)); err != nil {
+	if n, err := intUpTo(getenv(EnvBatchMaxEvents), maxBatchEvents); err != nil {
 		fail("%s: %w", EnvBatchMaxEvents, err)
 	} else if n < event.MaxPerRequest {
 		fail("%s must be at least %d, the largest request", EnvBatchMaxEvents, event.MaxPerRequest)
@@ -122,16 +122,33 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	// A batch must be able to close by its timer before its requests give up waiting.
+	// A commit wait shorter than the write timeout is allowed on purpose: the client
+	// gets 503 commit_timeout early while the write may still land (at-least-once).
+	if in := cfg.Ingest; in.FlushInterval > 0 && in.CommitWait > 0 && in.FlushInterval >= in.CommitWait {
+		fail("%s must be shorter than %s", EnvFlushInterval, EnvCommitWait)
+	}
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
 	return cfg, nil
 }
 
-func positiveInt(s string) (int64, error) {
+// Upper bounds of the integer settings: realistic limits that also keep
+// derived values (a duration in days, allocations) from overflowing.
+const (
+	maxBodyBytes   = 64 << 20
+	maxPastDays    = 3650
+	maxQueueSize   = 100000
+	maxBatchEvents = 100000
+)
+
+// intUpTo parses an integer within 1..limit.
+func intUpTo(s string, limit int64) (int64, error) {
 	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || n <= 0 || n > 1<<31 {
-		return 0, errors.New("must be a positive integer")
+	if err != nil || n <= 0 || n > limit {
+		return 0, fmt.Errorf("must be an integer from 1 to %d", limit)
 	}
 	return n, nil
 }

@@ -88,6 +88,13 @@ func TestLoadErrors(t *testing.T) {
 		{"commit wait negative", map[string]string{"APP_INGEST_COMMIT_WAIT": "-1s"}, "APP_INGEST_COMMIT_WAIT"},
 		{"write timeout missing", map[string]string{"APP_STORE_WRITE_TIMEOUT": "-"}, "APP_STORE_WRITE_TIMEOUT"},
 		{"write timeout zero", map[string]string{"APP_STORE_WRITE_TIMEOUT": "0"}, "APP_STORE_WRITE_TIMEOUT"},
+		{"past days above the cap", map[string]string{"APP_OCCURRED_AT_PAST_DAYS": "3651"}, "APP_OCCURRED_AT_PAST_DAYS"},
+		{"past days overflowing a duration", map[string]string{"APP_OCCURRED_AT_PAST_DAYS": "2147483647"}, "APP_OCCURRED_AT_PAST_DAYS"},
+		{"queue size above the cap", map[string]string{"APP_INGEST_QUEUE_SIZE": "100001"}, "APP_INGEST_QUEUE_SIZE"},
+		{"body bytes above the cap", map[string]string{"APP_MAX_BODY_BYTES": "67108865"}, "APP_MAX_BODY_BYTES"},
+		{"batch max above the cap", map[string]string{"APP_INGEST_BATCH_MAX_EVENTS": "100001"}, "APP_INGEST_BATCH_MAX_EVENTS"},
+		{"flush interval equal to the commit wait", map[string]string{"APP_INGEST_FLUSH_INTERVAL": "2s", "APP_INGEST_COMMIT_WAIT": "2s"}, "APP_INGEST_FLUSH_INTERVAL must be shorter than APP_INGEST_COMMIT_WAIT"},
+		{"flush interval above the commit wait", map[string]string{"APP_INGEST_FLUSH_INTERVAL": "3s"}, "APP_INGEST_FLUSH_INTERVAL must be shorter than APP_INGEST_COMMIT_WAIT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -96,6 +103,30 @@ func TestLoadErrors(t *testing.T) {
 				t.Fatalf("err = %v, want it to mention %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadAcceptsTheUpperBounds(t *testing.T) {
+	cfg, err := Load(env(map[string]string{
+		"APP_OCCURRED_AT_PAST_DAYS":   "3650",
+		"APP_INGEST_QUEUE_SIZE":       "100000",
+		"APP_MAX_BODY_BYTES":          "67108864",
+		"APP_INGEST_BATCH_MAX_EVENTS": "100000",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OccurredAtPast != 3650*24*time.Hour || cfg.Ingest.QueueSize != 100000 ||
+		cfg.MaxBodyBytes != 64<<20 || cfg.Ingest.BatchMaxEvents != 100000 {
+		t.Errorf("unexpected config: %+v", cfg)
+	}
+}
+
+// A commit wait shorter than the store write timeout is allowed on purpose: the
+// client gets 503 early while the write may still land (at-least-once).
+func TestLoadAllowsCommitWaitShorterThanWriteTimeout(t *testing.T) {
+	if _, err := Load(env(map[string]string{"APP_INGEST_COMMIT_WAIT": "1s", "APP_STORE_WRITE_TIMEOUT": "30s"})); err != nil {
+		t.Fatal(err)
 	}
 }
 
