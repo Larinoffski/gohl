@@ -2,7 +2,7 @@
 
 A usage-metering service in Go: it ingests usage events and serves per-tenant usage summaries. PostgreSQL is the only store.
 
-At this stage the service is an empty skeleton: it builds, runs and is checked in Docker and CI, and answers `GET /healthz`.
+At this stage the service ingests events (`POST /v1/events`, answered after the commit) and answers `GET /healthz`; reading usage and readiness come next.
 
 ## Getting started
 
@@ -22,9 +22,9 @@ Environments and secrets: [envs/README.md](envs/README.md). `make help` lists al
 
 ## API
 
-The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). At this stage only `GET /healthz` is implemented; the other endpoints are designed, not built yet.
+The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). At this stage `POST /v1/events` and `GET /healthz` are implemented; `GET /v1/usage` and `/readyz` are designed, not built yet.
 
-`/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032). `$METERING_TOKEN` below is the application token configured for the service, see [envs/README.md](envs/README.md).
+`/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032). `$METERING_TOKEN` below is the application token configured for the service, see [envs/README.md](envs/README.md); with `make up` and no secrets file it is the first mock token in `envs/mock.env`.
 
 Ingest events (1 to 1000 per request; `200` is sent after the events are committed):
 
@@ -59,7 +59,9 @@ Retry on `503`, other `5xx` and timeouts with the same `event_id`s, honouring `R
 
 ```
 api/openapi.yaml  the HTTP API contract
-cmd/metering/     the binary: HTTP server and the `healthcheck` subcommand
+cmd/metering/     the binary: HTTP server, the `healthcheck` and `migrate` subcommands
+internal/         config, httpapi (handlers, auth, validation), ingest (group commit), store (PostgreSQL)
+migrations/       SQL migrations, embedded in the binary
 redocly.yaml      OpenAPI lint rules for `make lint`
 Dockerfile        targets: dev (toolchain, linters, host user) and prod (static binary, distroless, non-root)
 compose.yaml      services app and postgres; compose.<env>.yaml overlays per environment
