@@ -498,7 +498,8 @@ components:
           type: string
           format: date-time
           description: |
-            When the usage happened, RFC 3339 with an offset; stored in UTC. Accepted window,
+            When the usage happened, RFC 3339 with an offset; stored in UTC. The separator `T`
+            and the zone `Z` must be uppercase; `t` and `z` are `invalid_format`. Accepted window,
             relative to the server clock on receipt: at most 5 minutes in the future
             (`too_far_in_future`) and at most 31 days in the past (`too_old`). Both bounds are
             configurable on the server; these are the defaults.

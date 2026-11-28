@@ -2,7 +2,8 @@
 //
 // "metering" starts the HTTP server; "metering healthcheck" probes the running
 // server and exits 0 (healthy) or 1, for container healthchecks in images
-// without a shell or curl.
+// without a shell or curl; "metering migrate" applies the embedded database
+// migrations (ADR 0037) and exits.
 package main
 
 import (
@@ -16,21 +17,44 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"metering/internal/config"
+	"metering/internal/httpapi"
+	"metering/internal/ingest"
+	"metering/internal/migrate"
+	"metering/internal/store"
 )
 
 const listenAddrEnv = "APP_LISTEN_ADDR"
 
 func main() {
 	var err error
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+	switch {
+	case len(os.Args) > 1 && os.Args[1] == "healthcheck":
 		err = healthcheck()
-	} else {
+	case len(os.Args) > 1 && os.Args[1] == "migrate":
+		err = runMigrate()
+	default:
 		err = serve()
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "metering:", err)
 		os.Exit(1)
 	}
+}
+
+func runMigrate() error {
+	url := os.Getenv(config.EnvDatabaseURL)
+	if url == "" {
+		return fmt.Errorf("%s is required", config.EnvDatabaseURL)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := migrate.Up(ctx, url); err != nil {
+		return err
+	}
+	slog.Info("migrations applied")
+	return nil
 }
 
 func listenAddr() (string, error) {
@@ -42,39 +66,84 @@ func listenAddr() (string, error) {
 }
 
 func serve() error {
-	addr, err := listenAddr()
+	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           newMux(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := st.Ping(pingCtx); err != nil {
+		return fmt.Errorf("database is unreachable: %w", err)
+	}
+
+	in := ingest.New(st.WriteBatch, cfg.Ingest)
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           newHandler(cfg, in),
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		// Counted from the end of the headers: the body, the commit wait, the answer.
+		WriteTimeout:   readTimeout + cfg.Ingest.CommitWait + answerMargin,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: maxHeaderBytes,
+	}
+
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	slog.Info("listening", "addr", addr)
+	slog.Info("listening", "addr", cfg.ListenAddr)
 
+	var serveErr error
 	select {
-	case err := <-errc:
-		return err
+	case serveErr = <-errc:
 	case <-ctx.Done():
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Stop order: the server (in-flight requests wait for their commits), then the
+	// ingester (flushes what is still queued), then the pool (deferred above), which
+	// closes only after the writer has exited or its own deadline has passed.
+	if serveErr == nil {
+		serverCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		serveErr = srv.Shutdown(serverCtx)
+		cancel()
+		if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+			serveErr = errors.Join(serveErr, err)
+		}
+	}
+	// The last batch may still be waiting for its timer and then for its write.
+	flushCtx, cancel := context.WithTimeout(context.Background(), cfg.Ingest.CommitWait+cfg.Ingest.WriteTimeout)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return err
+	return errors.Join(serveErr, in.Shutdown(flushCtx))
+}
+
+// Server limits. The body of POST /v1/events is limited by APP_MAX_BODY_BYTES (1 MiB);
+// readTimeout leaves a slow client enough time to send it.
+const (
+	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 10 * time.Second
+	answerMargin      = 5 * time.Second
+	maxHeaderBytes    = 16 << 10
+	shutdownTimeout   = 10 * time.Second
+)
+
+// newHandler is the routed mux with 404 and 405 in the error envelope;
+// /v1/* routes are authenticated.
+func newHandler(cfg config.Config, in *ingest.Ingester) http.Handler {
+	auth := httpapi.Authenticate(cfg.APITokens)
+	limits := httpapi.IngestLimits{
+		MaxBodyBytes: cfg.MaxBodyBytes,
+		Future:       cfg.OccurredAtFuture,
+		Past:         cfg.OccurredAtPast,
 	}
-	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	mux := newMux()
+	mux.Handle("POST /v1/events", auth(httpapi.IngestHandler(in, limits)))
+	return httpapi.EnvelopeRouting(mux)
 }
 
 func newMux() *http.ServeMux {

@@ -1,0 +1,123 @@
+// Package store writes usage events and aggregates to PostgreSQL (ADR 0030, ADR 0031).
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"metering/internal/event"
+)
+
+// Store is the PostgreSQL-backed event store.
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+// New wraps an open pool. The caller owns the pool unless it uses Open.
+func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// Open connects to the database at databaseURL. Close releases the pool.
+func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open pool: %w", err)
+	}
+	return New(pool), nil
+}
+
+// Close closes the pool.
+func (s *Store) Close() { s.pool.Close() }
+
+// Ping checks that the database is reachable (for readiness).
+func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+
+// writeBatchSQL is one statement, hence one transaction, per batch:
+//  1. input: the events of the batch, the first occurrence of a (tenant_id, event_id) wins;
+//     rows are ordered by key so concurrent batches take row locks in the same order;
+//  2. inserted: rows actually inserted; conflicts with stored events are skipped (ADR 0030);
+//  3. the upsert adds the sums of inserted rows only, per (tenant_id, meter, UTC hour), ordered by key.
+//
+// The hour is truncated with an explicit UTC zone, whatever the session time zone is (ADR 0033).
+const writeBatchSQL = `
+WITH input AS (
+	SELECT DISTINCT ON (tenant_id, event_id) tenant_id, event_id, subject_id, meter, quantity, occurred_at
+	FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::bigint[], $6::timestamptz[])
+		WITH ORDINALITY AS t(tenant_id, event_id, subject_id, meter, quantity, occurred_at, ord)
+	ORDER BY tenant_id, event_id, ord
+), inserted AS (
+	INSERT INTO events (tenant_id, event_id, subject_id, meter, quantity, occurred_at)
+	SELECT tenant_id, event_id, NULLIF(subject_id, ''), meter, quantity, occurred_at
+	FROM input
+	ORDER BY tenant_id, event_id
+	ON CONFLICT (tenant_id, event_id) DO NOTHING
+	RETURNING tenant_id, meter, quantity, occurred_at
+), sums AS (
+	SELECT tenant_id, meter, date_trunc('hour', occurred_at, 'UTC') AS bucket,
+		sum(quantity) AS quantity, count(*) AS events
+	FROM inserted
+	GROUP BY tenant_id, meter, date_trunc('hour', occurred_at, 'UTC')
+)
+INSERT INTO usage_hourly (tenant_id, meter, bucket, quantity, events)
+SELECT tenant_id, meter, bucket, quantity, events FROM sums
+ORDER BY tenant_id, meter, bucket
+ON CONFLICT (tenant_id, meter, bucket) DO UPDATE
+SET quantity = usage_hourly.quantity + EXCLUDED.quantity,
+	events = usage_hourly.events + EXCLUDED.events`
+
+// WriteBatch stores the events and updates the hourly aggregates in one
+// transaction. Events already stored, and repeats inside the batch, are skipped
+// and never change an aggregate. It retries deadlocks and serialization
+// failures a bounded number of times.
+func (s *Store) WriteBatch(ctx context.Context, events []event.Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+	n := len(events)
+	var (
+		tenants  = make([]string, n)
+		ids      = make([][16]byte, n)
+		subjects = make([]string, n)
+		meters   = make([]string, n)
+		qtys     = make([]int64, n)
+		times    = make([]time.Time, n)
+	)
+	for i, e := range events {
+		tenants[i], ids[i], subjects[i], meters[i], qtys[i], times[i] =
+			e.TenantID, e.ID, e.SubjectID, e.Meter, e.Quantity, e.OccurredAt
+	}
+	return withRetry(ctx, func() error {
+		_, err := s.pool.Exec(ctx, writeBatchSQL, tenants, ids, subjects, meters, qtys, times)
+		return err
+	})
+}
+
+const (
+	maxAttempts  = 4
+	retryBackoff = 5 * time.Millisecond
+)
+
+// retryable reports a deadlock (40P01) or a serialization failure (40001).
+func retryable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "40P01" || pgErr.Code == "40001")
+}
+
+// withRetry runs fn up to maxAttempts times while it fails with a retryable error.
+func withRetry(ctx context.Context, fn func() error) error {
+	var err error
+	for attempt := 1; ; attempt++ {
+		if err = fn(); err == nil || !retryable(err) || attempt == maxAttempts {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(time.Duration(attempt) * retryBackoff):
+		}
+	}
+}

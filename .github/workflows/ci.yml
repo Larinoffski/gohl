@@ -41,8 +41,9 @@ jobs:
           persist-credentials: false
       - run: make config ENV=${{ matrix.env }}
         env:
-          # Dummy value: staging and production require it, and `config` only validates.
+          # Dummy values: staging and production require them, and `config` only validates.
           DATABASE_URL: postgres://user:password@database.invalid:5432/metering
+          METERING_API_TOKENS: dummy-token-for-config-validation-only-0000
 
   pr-title:
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'

@@ -1,6 +1,6 @@
 # Architecture
 
-Status: **designed, mostly not implemented.** Implemented so far: the binary with `GET /healthz` and the `healthcheck` subcommand, the Docker images and the compose stack. Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
+Status: **partly implemented.** Implemented so far: the binary with `GET /healthz` and the `healthcheck` and `migrate` subcommands, the Docker images and the compose stack, the configuration, the migrations, and the ingest path `POST /v1/events` end to end (authentication, validation, the bounded queue, the group commit, the batch write). Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
 
 ## Context
 
@@ -23,22 +23,22 @@ metering  ----------------->  PostgreSQL (the only store, ADR 0024)
 
 | Component | Package | Responsibility | State |
 |---|---|---|---|
-| HTTP server | `cmd/metering` | Listens, routes, server timeouts, `healthcheck` subcommand | implemented (`/healthz` only) |
-| Config | `internal/config` | Reads environment variables (ADR 0016) | *(designed)* |
-| HTTP API | `internal/httpapi` | Authentication, body limit, JSON decoding, all-or-nothing validation, error envelope, `/readyz` | *(designed)* |
-| Ingest | `internal/ingest` | Bounded request queue, single writer, batch assembly by size or timer, group commit, result fan-out | *(designed)* |
-| Store | `internal/store` | pgx: batch write, usage read | *(designed)* |
-| Migrations | `migrations/` | Tables `events`, `usage_hourly` | *(designed)* |
+| HTTP server | `cmd/metering` | Listens, routes, server timeouts, `healthcheck` subcommand | implemented (`/healthz`, `POST /v1/events`) |
+| Config | `internal/config` | Reads and validates environment variables at start (ADR 0016) | implemented |
+| HTTP API | `internal/httpapi` | Authentication, body limit, JSON decoding, all-or-nothing validation, error envelope, `POST /v1/events` handler, `/readyz` | implemented; `GET /v1/usage` and `/readyz` *(designed)* |
+| Ingest | `internal/ingest` | Bounded request queue, single writer, batch assembly by size or timer, group commit, result fan-out | implemented |
+| Store | `internal/store` | pgx: batch write (implemented), usage read *(designed)* | partly implemented |
+| Migrations | `migrations/`, `internal/migrate` | Tables `events`, `usage_hourly`; goose, embedded SQL, `metering migrate` (ADR 0037) | implemented |
 | Metrics and pprof | internal port | Prometheus metrics without `tenant_id` labels, pprof | *(designed)* |
 
-Tables *(designed)*:
+Tables:
 
 - `events`: primary key `(tenant_id, event_id)` (ADR 0030); `subject_id`, `meter`, `quantity`, `occurred_at`, `received_at`.
 - `usage_hourly`: primary key `(tenant_id, meter, bucket)`, `quantity`, `events`; `bucket` is the UTC hour (ADR 0031, ADR 0033).
 
 ## Data flow
 
-### Ingest: `POST /v1/events` *(designed)*
+### Ingest: `POST /v1/events`
 
 ```
 request
@@ -64,9 +64,12 @@ request
     commit failed   -> 503 store_unavailable to every request of the batch
 ```
 
-- A request is never split across batches; it is committed or failed as a whole.
+- A request is never split across batches; it is committed or failed as a whole. A batch closes when the next request would exceed `APP_INGEST_BATCH_MAX_EVENTS` (at least 1000, the largest request) or `APP_INGEST_FLUSH_INTERVAL` after its first request was queued.
 - Duplicates are not inserted, so they never change `usage_hourly`. A repeat with a different payload keeps the first record.
-- The queue is bounded, so memory does not grow when Postgres is slow or down (ADR 0034).
+- The queue is bounded (`APP_INGEST_QUEUE_SIZE` requests) and a full queue is answered at once, so memory does not grow when Postgres is slow or down (ADR 0034).
+- A request waits for its batch at most `APP_INGEST_COMMIT_WAIT`, counted from queueing (`503 commit_timeout`). A request whose client goes away gets the same answer. Either way the events may still be committed, and the retry is deduplicated.
+- The batch write runs with its own timeout (`APP_STORE_WRITE_TIMEOUT`), not with a request context: one client going away does not fail the other requests of its batch. A failed write is logged once per batch; the client gets the fixed `503 store_unavailable` text.
+- The HTTP server's write timeout is the read timeout plus the commit wait plus a margin, so a request waiting for its commit is never cut off by the server.
 
 ### Read: `GET /v1/usage` *(designed)*
 
@@ -76,8 +79,10 @@ request -> auth -> parameter validation (UTC alignment, from < to, at most 1000 
         -> 200, empty buckets omitted
 ```
 
-### Shutdown *(designed)*
+### Shutdown
 
-SIGTERM → `/readyz` answers `503` → new requests are refused (`503 shutting_down`) → in-flight requests wait for their commits → the writer stops → the pool closes. One overall deadline bounds the sequence. Confirmed events are already committed; unconfirmed ones are retried by clients.
+SIGTERM → `/readyz` answers `503` *(designed)* → new requests are refused (`503 shutting_down`) → in-flight requests wait for their commits → the writer stops → the pool closes. One overall deadline bounds the sequence. Confirmed events are already committed; unconfirmed ones are retried by clients.
+
+Implemented so far: on SIGINT or SIGTERM the server stops accepting connections and waits for in-flight requests, then the ingester stops accepting (`ErrShuttingDown`), commits what is still queued, and the pool closes; one 10-second deadline covers it. The readiness probe and a test of shutdown under load are later work.
 
 Decisions behind this design are recorded in [adr/](adr/).
