@@ -106,16 +106,20 @@ func serve() error {
 	case <-ctx.Done():
 	}
 	// Stop order: the server (in-flight requests wait for their commits), then the
-	// ingester (flushes what is still queued), then the pool (deferred above).
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
+	// ingester (flushes what is still queued), then the pool (deferred above), which
+	// closes only after the writer has exited or its own deadline has passed.
 	if serveErr == nil {
-		serveErr = srv.Shutdown(shutdownCtx)
+		serverCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		serveErr = srv.Shutdown(serverCtx)
+		cancel()
 		if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 			serveErr = errors.Join(serveErr, err)
 		}
 	}
-	return errors.Join(serveErr, in.Shutdown(shutdownCtx))
+	// The last batch may still be waiting for its timer and then for its write.
+	flushCtx, cancel := context.WithTimeout(context.Background(), cfg.Ingest.CommitWait+cfg.Ingest.WriteTimeout)
+	defer cancel()
+	return errors.Join(serveErr, in.Shutdown(flushCtx))
 }
 
 // Server limits. The body of POST /v1/events is limited by APP_MAX_BODY_BYTES (1 MiB);
