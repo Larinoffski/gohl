@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -490,8 +491,8 @@ func TestShutdownReturnsWhenTheContextExpires(t *testing.T) {
 }
 
 func TestShutdownStopsTheWriter(t *testing.T) {
-	// Outside a bubble, with real goroutines: the count returns to the baseline.
-	base := runtime.NumGoroutine()
+	// Outside a bubble, with real goroutines. Submit starts no goroutine, so the
+	// writer is the only one; Shutdown returning nil means it has exited.
 	in := New(func(context.Context, []event.Event) error { return nil }, cfg(nil))
 	for i := range 20 {
 		if err := in.Submit(context.Background(), evs(i, 3)); err != nil {
@@ -499,13 +500,98 @@ func TestShutdownStopsTheWriter(t *testing.T) {
 		}
 	}
 	shutdown(t, in)
-	deadline := time.Now().Add(5 * time.Second)
-	for runtime.NumGoroutine() > base {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d goroutines after shutdown, want %d", runtime.NumGoroutine(), base)
+	select {
+	case <-in.stopped:
+	default:
+		t.Fatal("the writer is still running after Shutdown returned")
+	}
+}
+
+// TestSubmitConcurrentWithShutdown races real submitters against Shutdown: no
+// Submit hangs, each gets nil, ErrShuttingDown or ErrOverloaded, and the store
+// receives exactly the events of the requests that got nil.
+func TestSubmitConcurrentWithShutdown(t *testing.T) {
+	const submitters = 32
+	var (
+		mu      sync.Mutex
+		written = map[[16]byte]int{}
+	)
+	write := func(_ context.Context, events []event.Event) error {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, e := range events {
+			written[e.ID]++
 		}
+		return nil
+	}
+	in := New(write, Config{
+		QueueSize:      16,
+		BatchMaxEvents: 50,
+		FlushInterval:  time.Millisecond,
+		CommitWait:     30 * time.Second,
+		WriteTimeout:   30 * time.Second,
+	})
+
+	var (
+		succeeded atomic.Int64
+		wg        sync.WaitGroup
+		mine      = make([][][]event.Event, submitters) // events of the requests that got nil
+		errs      = make(chan error, submitters)
+	)
+	for s := range submitters {
+		wg.Go(func() {
+			for r := 0; ; r++ {
+				events := evs(s*100000+r, 1+(s+r)%10)
+				switch err := in.Submit(context.Background(), events); {
+				case err == nil:
+					mine[s] = append(mine[s], events)
+					succeeded.Add(1)
+				case errors.Is(err, ErrOverloaded):
+				case errors.Is(err, ErrShuttingDown):
+					return
+				default:
+					errs <- err
+					return
+				}
+			}
+		})
+	}
+	for succeeded.Load() < 500 {
 		runtime.Gosched()
 	}
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- in.Shutdown(context.Background()) }()
+
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("a Submit hangs after Shutdown")
+	}
+	if err := <-shutdownErr; err != nil {
+		t.Fatal(err)
+	}
+	close(errs)
+	for err := range errs {
+		t.Errorf("unexpected Submit result: %v", err)
+	}
+
+	want := 0
+	for _, requests := range mine {
+		for _, events := range requests {
+			for _, e := range events {
+				if written[e.ID] != 1 {
+					t.Fatalf("event of a confirmed request written %d times", written[e.ID])
+				}
+				want++
+			}
+		}
+	}
+	if len(written) != want {
+		t.Fatalf("the store received %d events, want exactly the %d of confirmed requests", len(written), want)
+	}
+	t.Logf("%d confirmed requests, %d events", succeeded.Load(), want)
 }
 
 // TestManyConcurrentSubmitters runs real goroutines against a store that fails some
