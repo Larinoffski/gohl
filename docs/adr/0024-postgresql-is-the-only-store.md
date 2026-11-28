@@ -14,10 +14,9 @@ The service must not lose a confirmed event, must not count an event twice, and 
 
 ## Decision
 
-- PostgreSQL (`postgres:18-alpine`, a pinned tag) is the only store of the MVP: events, deduplication and aggregates.
+- PostgreSQL (a pinned PostgreSQL 18 image tag, see `compose.yaml`) is the only store of the MVP: events, deduplication and aggregates.
 - There is no Redis, no message broker and no separate analytics database.
 - Deduplication and aggregation happen in the same transaction as the insert, so they cannot disagree.
-- In `staging` and `production` the database comes from the platform (`DATABASE_URL`); the `postgres` compose service runs in `local` and `test` only.
 
 ## Alternatives considered
 

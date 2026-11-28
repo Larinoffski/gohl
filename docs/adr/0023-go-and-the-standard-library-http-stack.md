@@ -16,8 +16,6 @@ The service accepts bursts of small usage events over HTTP, deduplicates and agg
 
 - The service is written in Go, the latest stable release, pinned to a concrete image tag in the `Dockerfile`.
 - HTTP uses `net/http` with the Go 1.22+ method-and-path patterns of `http.ServeMux` (`GET /healthz`). No router and no web framework.
-- Logging uses `log/slog`.
-- A single static binary serves requests and also answers the `healthcheck` subcommand, so the `prod` image needs no shell or curl.
 - Libraries are added only when the standard library has no equivalent (the database driver and the metrics client, in later stages).
 
 ## Alternatives considered
