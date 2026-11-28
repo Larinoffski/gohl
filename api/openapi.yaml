@@ -35,13 +35,36 @@ info:
     | `400`, `413`, `415` | No. The request will fail again; fix it. |
     | `401` | No. Fix the token. |
 
+    `200` is the only proof that events are stored. The `occurred_at` window is checked on every
+    attempt, against the server clock at that attempt. An event that ages past the window while
+    being retried can no longer be delivered (`400 too_old`): the client drops it and should raise
+    an alert, because that usage is lost.
+
     `429` is not used by this version. It is reserved for future per-tenant limits (ADR 0034).
 
     ## Errors
 
     Every error response, on every path, has the same envelope: `{"error": {"code", "message", "details"}}`.
+    This includes `404 not_found` for an unknown path and `405 method_not_allowed` for an unsupported
+    method on a known path; they are not declared per path.
     `code` is a stable machine-readable value from `ErrorCode`; `message` is human-readable text
     that may change at any time. Clients branch on `code` and the HTTP status, never on `message`.
+
+    `message` texts never contain input values, tokens, SQL, or driver or internal error text.
+    `internal_error` and the `503` codes have fixed texts, listed in `ErrorCode`.
+
+    ## Processing order
+
+    A request is checked in this order; the first failing check decides the response:
+
+    1. `404 not_found` / `405 method_not_allowed`: routing.
+    2. `401 unauthorized`: authentication (`/v1/*` only).
+    3. `415 unsupported_media_type`: `Content-Type` (`POST /v1/events`).
+    4. `413 payload_too_large`: body size (`POST /v1/events`).
+    5. `400 invalid_json`: body decoding (`POST /v1/events`).
+    6. `400 validation_failed`: fields or parameters. For `GET /v1/usage`, `validation_failed`
+       outranks `range_too_large`: the bucket count is checked only for otherwise valid parameters.
+    7. `503`: the service cannot complete the request now.
 
     ## Time
 
@@ -81,6 +104,11 @@ paths:
 
         The request body is limited to 1 MiB (1048576 bytes) by default; the limit is configurable
         on the server. A larger body is answered with `413`.
+
+        Body handling: the media type is compared with `application/json` ignoring parameters; a
+        `charset` parameter, if present, must be UTF-8 (`415` otherwise). An empty body, invalid
+        UTF-8, a duplicate key in any object, and trailing data after the top-level object are
+        `400 invalid_json`.
       requestBody:
         required: true
         content:
@@ -135,20 +163,20 @@ paths:
                   value:
                     error:
                       code: validation_failed
-                      message: 2 events are invalid
+                      message: 3 events are invalid
                       details:
                         - index: 0
                           field: quantity
                           code: out_of_range
                           message: must be between 0 and 9007199254740991
                         - index: 3
-                          field: occurred_at
-                          code: too_old
-                          message: must not be older than 744h0m0s
-                        - index: 3
                           field: colour
                           code: unknown_field
                           message: unknown field
+                        - index: 5
+                          field: occurred_at
+                          code: too_old
+                          message: must not be older than 31 days
                 too_many_events:
                   value:
                     error:
@@ -162,7 +190,7 @@ paths:
                   value:
                     error:
                       code: invalid_json
-                      message: 'unexpected end of JSON input'
+                      message: body is not valid JSON
         '401':
           $ref: '#/components/responses/Unauthorized'
         '413':
@@ -217,13 +245,17 @@ paths:
           and must lie on a bucket boundary of the granularity: a whole hour for `hour`, 00:00 UTC
           for `day`, 00:00 UTC on the first day of a month for `month`. Otherwise `400 validation_failed`
           with detail code `not_aligned`.
-        - `to` must be after `from` (detail code `invalid_range`).
+        - A `+` in an offset must be percent-encoded as `%2B` in the query string; a bare `+` decodes
+          to a space and the value is `invalid_format`. Using `Z` avoids the issue.
+        - `to` must be after `from` (detail code `invalid_range`, reported on field `to`).
         - The range may span at most 1000 buckets of the granularity, counted from the range, not
-          from the data (1000 hours is about 41 days). A longer range is `400 range_too_large`;
-          split it into several requests.
+          from the data (1000 hours is about 41 days; for `month`, the number of calendar months
+          between `from` and `to`). A longer range is `400 range_too_large`; split it into several
+          requests. `validation_failed` outranks `range_too_large`.
         - Buckets without events are omitted. Buckets are ordered by `start` ascending.
-        - Every parameter is required and appears once; unknown parameters are rejected (detail code
-          `unknown_field`).
+        - Every parameter is required and appears once; a missing or empty value is `required`.
+          `tenant_id` or `meter` not matching its pattern is `invalid_format`. Unknown parameters are
+          rejected (detail code `unknown_field`).
         - `day` and `month` are computed at read time from hourly aggregates (ADR 0031).
       parameters:
         - name: tenant_id
@@ -300,7 +332,7 @@ paths:
                   value:
                     error:
                       code: range_too_large
-                      message: the range spans 2160 buckets, at most 1000 are allowed
+                      message: the range spans more than 1000 buckets
         '401':
           $ref: '#/components/responses/Unauthorized'
         '500':
@@ -341,7 +373,9 @@ paths:
         '200':
           description: Ready. The body is empty.
         '503':
-          description: Not ready (`store_unavailable` or `shutting_down`).
+          description: |
+            Not ready (`store_unavailable` or `shutting_down`). Without `Retry-After`: the probes are
+            polled by an orchestrator on its own schedule.
           content:
             application/json:
               schema:
@@ -359,9 +393,14 @@ components:
         `Authorization: Bearer <token>`. A token identifies a client application, not a tenant (ADR 0032).
         An authenticated application may send events for and read usage of any `tenant_id`; the
         service trusts `tenant_id` from it. Tokens are configured on the server.
+        The scheme name `Bearer` is matched case-insensitively. A request with more than one
+        `Authorization` header is `401`.
   headers:
     RetryAfter:
-      description: Seconds to wait before retrying, an integer of at least 1 (the delay-seconds form of RFC 9110).
+      description: |
+        Seconds to wait before retrying, an integer of at least 1 (the delay-seconds form of RFC 9110).
+        A hint chosen by the server, 1 second by default. Clients must not rely on more than the
+        lower bound: it is the minimum wait, not a promise that the service is ready afterwards.
       required: true
       schema:
         type: integer
@@ -450,8 +489,10 @@ components:
           description: |
             Non-negative integer, at most 2^53-1. The upper bound is the largest integer a JSON
             client that parses numbers as IEEE 754 doubles (JavaScript and others) represents
-            exactly, so no client silently rounds a quantity. A JSON integer literal; `1.0`, `1e3`
-            and strings are rejected.
+            exactly, so no client silently rounds a quantity.
+            Must be an integer literal without fraction or exponent; `1.0`, `1e3` and strings are
+            `invalid_type`. Negative or above the maximum is `out_of_range`. This is deliberately
+            stricter than JSON Schema's `integer`, which accepts `1.0`.
           example: 1
         occurred_at:
           type: string
@@ -485,7 +526,7 @@ components:
           type: integer
           minimum: 1
           maximum: 1000
-          description: Number of events in the request, duplicates included. All of them are stored.
+          description: Number of events in the request, duplicates included; all are durably accounted for.
     UsageResponse:
       type: object
       additionalProperties: false
@@ -522,9 +563,11 @@ components:
           description: Start of the bucket, UTC (`Z`). The bucket covers `[start, start + granularity)`.
         quantity:
           type: integer
-          format: int64
           minimum: 0
-          description: Sum of `quantity` of the events in the bucket, each event counted once.
+          description: |
+            Sum of `quantity` of the events in the bucket, each event counted once. Stored with
+            arbitrary precision, so it may exceed 2^53 and even 2^63-1; clients must parse it with
+            arbitrary or at least 64-bit integer precision, not as a double.
         events:
           type: integer
           format: int64
@@ -545,11 +588,11 @@ components:
         | `method_not_allowed` | 405 | Known path, unsupported method. |
         | `payload_too_large` | 413 | Body larger than the configured limit. |
         | `unsupported_media_type` | 415 | `Content-Type` is not `application/json`. |
-        | `internal_error` | 500 | Unexpected server error. |
-        | `overloaded` | 503 | The ingest queue is full. |
-        | `commit_timeout` | 503 | The batch was not committed within the wait limit. |
-        | `store_unavailable` | 503 | The database is unavailable. |
-        | `shutting_down` | 503 | The instance is stopping. |
+        | `internal_error` | 500 | Unexpected server error. Fixed message: `internal error`. |
+        | `overloaded` | 503 | The ingest queue is full. Fixed message: `ingest queue is full, retry later`. |
+        | `commit_timeout` | 503 | The batch was not committed within the wait limit. Fixed message: `commit wait timed out, retry later`. |
+        | `store_unavailable` | 503 | The database is unavailable. Fixed message: `database is unavailable, retry later`. |
+        | `shutting_down` | 503 | The instance is stopping. Fixed message: `the instance is shutting down`. |
       enum:
         - invalid_json
         - validation_failed
@@ -629,7 +672,12 @@ components:
             details:
               type: array
               description: |
-                Present only for `validation_failed`. Ordered by `index` (request-level errors first).
-                Every invalid event has at least one entry; an event may report only its first error.
+                Present only for `validation_failed`. Request-level entries (no `index`) come first,
+                then event entries ordered by `index`.
+                Exactly one entry per invalid event: its first failure in a fixed order. An unknown
+                field first; then the fields in schema order (`event_id`, `tenant_id`, `subject_id`,
+                `meter`, `quantity`, `occurred_at`); per field `required`, then `invalid_type`, then
+                format, length or range (`invalid_format`, `invalid_length`, `out_of_range`,
+                `too_far_in_future`, `too_old`).
               items:
                 $ref: '#/components/schemas/ErrorDetail'
