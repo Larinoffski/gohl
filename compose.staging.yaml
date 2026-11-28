@@ -1,2 +1,12 @@
 # Overlay for ENV=staging. Deployed environment. Secrets come from the platform, not files.
-services: {}
+services:
+  app:
+    build:
+      target: prod
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?}
+    depends_on: !reset {}
+
+  # The database comes from the platform; this service never starts.
+  postgres:
+    profiles: [local-database]

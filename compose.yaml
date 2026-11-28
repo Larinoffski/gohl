@@ -1,5 +1,35 @@
 # Base services shared by all environments.
 # Run via make: compose.yaml + compose.$(ENV).yaml.
-name: __PROJECT__
+name: metering
 
-services: {}
+services:
+  app:
+    build:
+      context: .
+    environment:
+      APP_LISTEN_ADDR: ${APP_LISTEN_ADDR:?}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "metering", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # Disabled in staging and production: the database comes from the platform.
+  postgres:
+    image: postgres:18.7-alpine3.24
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  postgres-data:
+  go-cache:
