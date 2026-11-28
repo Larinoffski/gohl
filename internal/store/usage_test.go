@@ -18,7 +18,7 @@ func utc(year int, month time.Month, day, hour, minute int) time.Time {
 // seed stores events through WriteBatch: the read side is tested on what ingest wrote.
 func seed(t *testing.T, s *Store, events ...event.Event) {
 	t.Helper()
-	if err := s.WriteBatch(t.Context(), events); err != nil {
+	if _, err := s.WriteBatch(t.Context(), events); err != nil {
 		t.Fatal(err)
 	}
 }

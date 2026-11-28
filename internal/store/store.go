@@ -40,7 +40,10 @@ func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 //  1. input: the events of the batch, the first occurrence of a (tenant_id, event_id) wins;
 //     rows are ordered by key so concurrent batches take row locks in the same order;
 //  2. inserted: rows actually inserted; conflicts with stored events are skipped (ADR 0030);
-//  3. the upsert adds the sums of inserted rows only, per (tenant_id, meter, UTC hour), ordered by key.
+//  3. upserted adds the sums of inserted rows only, per (tenant_id, meter, UTC hour), ordered by key.
+//
+// The statement returns the number of inserted rows. upserted is not read, but a
+// data-modifying CTE always runs to completion.
 //
 // The hour is truncated with an explicit UTC zone, whatever the session time zone is (ADR 0033).
 const writeBatchSQL = `
@@ -61,21 +64,23 @@ WITH input AS (
 		sum(quantity) AS quantity, count(*) AS events
 	FROM inserted
 	GROUP BY tenant_id, meter, date_trunc('hour', occurred_at, 'UTC')
+), upserted AS (
+	INSERT INTO usage_hourly (tenant_id, meter, bucket, quantity, events)
+	SELECT tenant_id, meter, bucket, quantity, events FROM sums
+	ORDER BY tenant_id, meter, bucket
+	ON CONFLICT (tenant_id, meter, bucket) DO UPDATE
+	SET quantity = usage_hourly.quantity + EXCLUDED.quantity,
+		events = usage_hourly.events + EXCLUDED.events
 )
-INSERT INTO usage_hourly (tenant_id, meter, bucket, quantity, events)
-SELECT tenant_id, meter, bucket, quantity, events FROM sums
-ORDER BY tenant_id, meter, bucket
-ON CONFLICT (tenant_id, meter, bucket) DO UPDATE
-SET quantity = usage_hourly.quantity + EXCLUDED.quantity,
-	events = usage_hourly.events + EXCLUDED.events`
+SELECT count(*) FROM inserted`
 
 // WriteBatch stores the events and updates the hourly aggregates in one
 // transaction. Events already stored, and repeats inside the batch, are skipped
 // and never change an aggregate. It retries deadlocks and serialization
-// failures a bounded number of times.
-func (s *Store) WriteBatch(ctx context.Context, events []event.Event) error {
+// failures a bounded number of times. It returns the number of events actually inserted.
+func (s *Store) WriteBatch(ctx context.Context, events []event.Event) (int, error) {
 	if len(events) == 0 {
-		return nil
+		return 0, nil
 	}
 	n := len(events)
 	var (
@@ -90,10 +95,14 @@ func (s *Store) WriteBatch(ctx context.Context, events []event.Event) error {
 		tenants[i], ids[i], subjects[i], meters[i], qtys[i], times[i] =
 			e.TenantID, e.ID, e.SubjectID, e.Meter, e.Quantity, e.OccurredAt
 	}
-	return withRetry(ctx, func() error {
-		_, err := s.pool.Exec(ctx, writeBatchSQL, tenants, ids, subjects, meters, qtys, times)
-		return err
+	var inserted int
+	err := withRetry(ctx, func() error {
+		return s.pool.QueryRow(ctx, writeBatchSQL, tenants, ids, subjects, meters, qtys, times).Scan(&inserted)
 	})
+	if err != nil {
+		return 0, err
+	}
+	return inserted, nil
 }
 
 const (

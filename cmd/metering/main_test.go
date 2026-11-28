@@ -35,7 +35,7 @@ func TestHealthz(t *testing.T) {
 func offlineHandler(t *testing.T) http.Handler {
 	t.Helper()
 	cfg := testConfig()
-	in := ingest.New(func(context.Context, []event.Event) error { return nil }, cfg.Ingest)
+	in := ingest.New(func(context.Context, []event.Event) (int, error) { return 0, nil }, cfg.Ingest)
 	t.Cleanup(func() { _ = in.Shutdown(context.Background()) })
 	read := func(context.Context, string, string, time.Time, time.Time, event.Granularity) ([]event.Bucket, error) {
 		return nil, errors.New("no database")

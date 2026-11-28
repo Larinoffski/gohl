@@ -27,8 +27,29 @@ var (
 	ErrShuttingDown = errors.New("ingester is shutting down")
 )
 
-// WriteFunc commits a batch of events in one transaction (store.Store.WriteBatch).
-type WriteFunc func(ctx context.Context, events []event.Event) error
+// WriteFunc commits a batch of events in one transaction (store.Store.WriteBatch)
+// and returns how many of them were actually inserted; the rest were duplicates.
+type WriteFunc func(ctx context.Context, events []event.Event) (inserted int, err error)
+
+// BatchStats describes one flushed batch.
+type BatchStats struct {
+	// Requests and Events are the size of the batch.
+	Requests, Events int
+	// Inserted is the number of events actually inserted; Events - Inserted were
+	// duplicates. Zero when the write failed.
+	Inserted int
+	// Duration is the time of the write call.
+	Duration time.Duration
+	// Failed: the write returned an error; nothing of the batch was committed.
+	Failed bool
+}
+
+// Hooks lets the caller observe the ingester without it knowing how (metrics).
+// Every field is optional. Hooks run on the writer goroutine and must not block.
+type Hooks struct {
+	// OnBatch is called after every flushed batch, before its requests are released.
+	OnBatch func(BatchStats)
+}
 
 // Config holds the settings of the ingester.
 type Config struct {
@@ -58,6 +79,7 @@ type request struct {
 type Ingester struct {
 	write   WriteFunc
 	cfg     Config
+	hooks   Hooks
 	mu      sync.RWMutex // guards closed and the close of queue against sends
 	closed  bool
 	queue   chan *request
@@ -65,10 +87,14 @@ type Ingester struct {
 }
 
 // New starts the writer. Shutdown stops it.
-func New(write WriteFunc, cfg Config) *Ingester {
+func New(write WriteFunc, cfg Config) *Ingester { return NewWithHooks(write, cfg, Hooks{}) }
+
+// NewWithHooks is New with observers.
+func NewWithHooks(write WriteFunc, cfg Config, hooks Hooks) *Ingester {
 	in := &Ingester{
 		write:   write,
 		cfg:     cfg,
+		hooks:   hooks,
 		queue:   make(chan *request, cfg.QueueSize),
 		stopped: make(chan struct{}),
 	}
@@ -100,6 +126,12 @@ func (in *Ingester) Submit(ctx context.Context, events []event.Event) error {
 		return ctx.Err()
 	}
 }
+
+// QueueDepth is the number of requests waiting in the queue.
+func (in *Ingester) QueueDepth() int { return len(in.queue) }
+
+// QueueCapacity is the capacity of the queue, in requests.
+func (in *Ingester) QueueCapacity() int { return cap(in.queue) }
 
 func (in *Ingester) enqueue(r *request) error {
 	in.mu.RLock()
@@ -180,8 +212,15 @@ func (in *Ingester) flush(batch []*request, n int) {
 		events = append(events, r.events...)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), in.cfg.WriteTimeout)
-	err := in.write(ctx, events)
+	start := time.Now()
+	inserted, err := in.write(ctx, events)
 	cancel()
+	if in.hooks.OnBatch != nil {
+		in.hooks.OnBatch(BatchStats{
+			Requests: len(batch), Events: n, Inserted: inserted,
+			Duration: time.Since(start), Failed: err != nil,
+		})
+	}
 	if err != nil {
 		slog.Error("batch write failed", "requests", len(batch), "events", n, "err", err)
 		err = fmt.Errorf("%w: %w", ErrStore, err)

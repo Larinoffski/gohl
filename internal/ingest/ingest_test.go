@@ -33,14 +33,18 @@ type fakeStore struct{ calls chan call }
 
 func newFakeStore() *fakeStore { return &fakeStore{calls: make(chan call, 64)} }
 
-func (f *fakeStore) write(ctx context.Context, events []event.Event) error {
+// A successful reply inserts every event of the batch.
+func (f *fakeStore) write(ctx context.Context, events []event.Event) (int, error) {
 	c := call{ctx: ctx, events: append([]event.Event(nil), events...), reply: make(chan error, 1)}
 	f.calls <- c
 	select {
 	case err := <-c.reply:
-		return err
+		if err != nil {
+			return 0, err
+		}
+		return len(events), nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return 0, ctx.Err()
 	}
 }
 
@@ -493,7 +497,7 @@ func TestShutdownReturnsWhenTheContextExpires(t *testing.T) {
 func TestShutdownStopsTheWriter(t *testing.T) {
 	// Outside a bubble, with real goroutines. Submit starts no goroutine, so the
 	// writer is the only one; Shutdown returning nil means it has exited.
-	in := New(func(context.Context, []event.Event) error { return nil }, cfg(nil))
+	in := New(func(context.Context, []event.Event) (int, error) { return 0, nil }, cfg(nil))
 	for i := range 20 {
 		if err := in.Submit(context.Background(), evs(i, 3)); err != nil {
 			t.Fatal(err)
@@ -516,13 +520,13 @@ func TestSubmitConcurrentWithShutdown(t *testing.T) {
 		mu      sync.Mutex
 		written = map[[16]byte]int{}
 	)
-	write := func(_ context.Context, events []event.Event) error {
+	write := func(_ context.Context, events []event.Event) (int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, e := range events {
 			written[e.ID]++
 		}
-		return nil
+		return len(events), nil
 	}
 	in := New(write, Config{
 		QueueSize:      16,
@@ -613,7 +617,7 @@ func TestManyConcurrentSubmitters(t *testing.T) {
 		dupes   int
 		over    int
 	)
-	write := func(_ context.Context, events []event.Event) error {
+	write := func(_ context.Context, events []event.Event) (int, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		batches++
@@ -628,9 +632,9 @@ func TestManyConcurrentSubmitters(t *testing.T) {
 			seen[e.ID] = written{batch: batches, ok: ok}
 		}
 		if !ok {
-			return errors.New("injected failure")
+			return 0, errors.New("injected failure")
 		}
-		return nil
+		return len(events), nil
 	}
 	in := New(write, Config{
 		QueueSize:      16,
@@ -701,4 +705,75 @@ func TestManyConcurrentSubmitters(t *testing.T) {
 		t.Fatalf("ok %d, failed %d events: the run did not exercise both outcomes", okEvents, failedEvents)
 	}
 	t.Logf("%d batches, %d ok events, %d failed events, %d overloaded requests", batches, okEvents, failedEvents, overloaded)
+}
+
+func TestOnBatchReportsTheBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got []BatchStats
+		write := func(_ context.Context, events []event.Event) (int, error) {
+			time.Sleep(3 * time.Millisecond) // fake time: the write takes exactly 3ms
+			if events[0].Quantity < 0 {
+				return 0, errors.New("boom")
+			}
+			return len(events) - 1, nil // one duplicate
+		}
+		in := NewWithHooks(write, cfg(nil), Hooks{OnBatch: func(s BatchStats) { got = append(got, s) }})
+		a := submitAsync(t.Context(), in, evs(1, 2))
+		b := submitAsync(t.Context(), in, evs(2, 3))
+		time.Sleep(20 * time.Millisecond) // the flush timer and the write pass in fake time
+		if err := result(t, a); err != nil {
+			t.Fatal(err)
+		}
+		if err := result(t, b); err != nil {
+			t.Fatal(err)
+		}
+		bad := evs(3, 1)
+		bad[0].Quantity = -1
+		failed := submitAsync(t.Context(), in, bad)
+		time.Sleep(20 * time.Millisecond)
+		if err := result(t, failed); !errors.Is(err, ErrStore) {
+			t.Fatalf("err = %v", err)
+		}
+		shutdown(t, in)
+
+		want := []BatchStats{
+			{Requests: 2, Events: 5, Inserted: 4, Duration: 3 * time.Millisecond},
+			{Requests: 1, Events: 1, Inserted: 0, Duration: 3 * time.Millisecond, Failed: true},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("batches %+v, want %+v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("batch %d = %+v, want %+v", i, got[i], want[i])
+			}
+		}
+	})
+}
+
+func TestQueueDepthAndCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeStore()
+		in := New(f.write, cfg(func(c *Config) { c.QueueSize = 4; c.BatchMaxEvents = 1 }))
+		if in.QueueCapacity() != 4 || in.QueueDepth() != 0 {
+			t.Fatalf("capacity %d depth %d", in.QueueCapacity(), in.QueueDepth())
+		}
+		first := submitAsync(t.Context(), in, evs(1, 1))
+		held := f.next(t) // the writer holds request 1 in its write
+		second := submitAsync(t.Context(), in, evs(2, 1))
+		third := submitAsync(t.Context(), in, evs(3, 1))
+		synctest.Wait()
+		if in.QueueDepth() != 2 {
+			t.Errorf("depth = %d, want 2", in.QueueDepth())
+		}
+		held.reply <- nil
+		f.next(t).reply <- nil
+		f.next(t).reply <- nil
+		for _, ch := range []<-chan error{first, second, third} {
+			if err := result(t, ch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shutdown(t, in)
+	})
 }

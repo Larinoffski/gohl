@@ -101,7 +101,7 @@ func TestWriteBatchNewEvents(t *testing.T) {
 		ev(tenant, "other", 1, hour.Add(time.Minute)),
 	}
 	batch[0].SubjectID = "key_1"
-	if err := s.WriteBatch(t.Context(), batch); err != nil {
+	if _, err := s.WriteBatch(t.Context(), batch); err != nil {
 		t.Fatal(err)
 	}
 	assertUsage(t, usage(t, pool, tenant), map[string]bucket{
@@ -124,7 +124,7 @@ func TestWriteBatchNewEvents(t *testing.T) {
 
 func TestWriteBatchEmpty(t *testing.T) {
 	s, _ := newStore(t)
-	if err := s.WriteBatch(t.Context(), nil); err != nil {
+	if _, err := s.WriteBatch(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -134,7 +134,7 @@ func TestWriteBatchRepeatDoesNotChangeAggregates(t *testing.T) {
 	tenant := testdb.Tenant(t)
 	batch := []event.Event{ev(tenant, "m", 5, hour), ev(tenant, "m", 7, hour.Add(time.Minute))}
 	for range 3 {
-		if err := s.WriteBatch(t.Context(), batch); err != nil {
+		if _, err := s.WriteBatch(t.Context(), batch); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -151,7 +151,7 @@ func TestWriteBatchDuplicateInsideBatchFirstWins(t *testing.T) {
 	second := first
 	second.Quantity = 100
 	second.Meter = "other"
-	if err := s.WriteBatch(t.Context(), []event.Event{first, second, ev(tenant, "m", 1, hour)}); err != nil {
+	if _, err := s.WriteBatch(t.Context(), []event.Event{first, second, ev(tenant, "m", 1, hour)}); err != nil {
 		t.Fatal(err)
 	}
 	assertUsage(t, usage(t, pool, tenant), map[string]bucket{"m@2026-11-28T09:00": {"6", 2}})
@@ -169,7 +169,7 @@ func TestWriteBatchSameEventIDUnderTwoTenants(t *testing.T) {
 	s, pool := newStore(t)
 	a, b := testdb.Tenant(t), testdb.Tenant(t)
 	id := newID()
-	err := s.WriteBatch(t.Context(), []event.Event{
+	_, err := s.WriteBatch(t.Context(), []event.Event{
 		{TenantID: a, ID: id, Meter: "m", Quantity: 3, OccurredAt: hour},
 		{TenantID: b, ID: id, Meter: "m", Quantity: 4, OccurredAt: hour},
 	})
@@ -184,14 +184,14 @@ func TestWriteBatchRepeatWithDifferentPayloadKeepsFirst(t *testing.T) {
 	s, pool := newStore(t)
 	tenant := testdb.Tenant(t)
 	first := ev(tenant, "m", 5, hour)
-	if err := s.WriteBatch(t.Context(), []event.Event{first}); err != nil {
+	if _, err := s.WriteBatch(t.Context(), []event.Event{first}); err != nil {
 		t.Fatal(err)
 	}
 	changed := first
 	changed.Quantity = 999
 	changed.OccurredAt = hour.Add(5 * time.Hour)
 	changed.Meter = "other"
-	if err := s.WriteBatch(t.Context(), []event.Event{changed}); err != nil {
+	if _, err := s.WriteBatch(t.Context(), []event.Event{changed}); err != nil {
 		t.Fatal(err)
 	}
 	assertUsage(t, usage(t, pool, tenant), map[string]bucket{"m@2026-11-28T09:00": {"5", 1}})
@@ -226,7 +226,7 @@ func TestWriteBatchBucketsAreUTCHours(t *testing.T) {
 			s := New(pool)
 			for _, tt := range tests {
 				tenant := testdb.Tenant(t)
-				if err := s.WriteBatch(t.Context(), []event.Event{ev(tenant, "m", 2, tt.at)}); err != nil {
+				if _, err := s.WriteBatch(t.Context(), []event.Event{ev(tenant, "m", 2, tt.at)}); err != nil {
 					t.Fatal(err)
 				}
 				assertUsage(t, usage(t, pool, tenant), map[string]bucket{"m@" + tt.want: {"2", 1}})
@@ -245,7 +245,7 @@ func TestWriteBatchHugeSumDoesNotOverflow(t *testing.T) {
 		for i := range batch {
 			batch[i] = ev(tenant, "m", maxQuantity, hour)
 		}
-		if err := s.WriteBatch(t.Context(), batch); err != nil {
+		if _, err := s.WriteBatch(t.Context(), batch); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -286,7 +286,8 @@ func TestWriteBatchConcurrentOverlap(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				errs <- s.WriteBatch(context.Background(), b)
+				_, err := s.WriteBatch(context.Background(), b)
+				errs <- err
 			}()
 		}
 	}
@@ -373,5 +374,27 @@ func TestWithRetryIsBounded(t *testing.T) {
 	cancel()
 	if err := withRetry(ctx, func() error { return deadlock }); err == nil {
 		t.Error("a cancelled context must stop the retries")
+	}
+}
+
+func TestWriteBatchReturnsTheInsertedCount(t *testing.T) {
+	s, _ := newStore(t)
+	tenant := testdb.Tenant(t)
+	a, b, dup := ev(tenant, "m", 1, hour), ev(tenant, "m", 2, hour), ev(tenant, "m", 3, hour)
+	tests := []struct {
+		name  string
+		batch []event.Event
+		want  int
+	}{
+		{"all new", []event.Event{a}, 1},
+		{"stored duplicate and a new one", []event.Event{a, b}, 1},
+		{"only stored duplicates", []event.Event{a, b}, 0},
+		{"repeat inside the batch", []event.Event{dup, dup, a}, 1},
+	}
+	for _, tt := range tests {
+		n, err := s.WriteBatch(t.Context(), tt.batch)
+		if err != nil || n != tt.want {
+			t.Errorf("%s: inserted %d, err %v, want %d", tt.name, n, err, tt.want)
+		}
 	}
 }
