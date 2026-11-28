@@ -53,6 +53,13 @@ info:
     `message` texts never contain input values, tokens, SQL, or driver or internal error text.
     `internal_error` and the `503` codes have fixed texts, listed in `ErrorCode`.
 
+    ## Request id
+
+    Every response, errors included, carries an `X-Request-Id` header. A client may send its own
+    `X-Request-Id` of 8 to 64 characters from `A-Z a-z 0-9 . _ -`; the service echoes it. Any other
+    value is replaced by a generated one. The id is in the server log of the request: quote it when
+    reporting a problem.
+
     ## Processing order
 
     A request is checked in this order; the first failing check decides the response:

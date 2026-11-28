@@ -2,7 +2,7 @@
 
 A usage-metering service in Go: it ingests usage events and serves per-tenant usage summaries. PostgreSQL is the only store.
 
-At this stage the service ingests events (`POST /v1/events`, answered after the commit), serves usage by hour, day and month (`GET /v1/usage`) and answers `GET /healthz`; readiness comes next.
+At this stage the service ingests events (`POST /v1/events`, answered after the commit), serves usage by hour, day and month (`GET /v1/usage`), answers the probes `GET /healthz` and `GET /readyz`, and exposes Prometheus metrics and pprof on an internal port.
 
 ## Getting started
 
@@ -22,7 +22,7 @@ Environments and secrets: [envs/README.md](envs/README.md). `make help` lists al
 
 ## API
 
-The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). At this stage `POST /v1/events`, `GET /v1/usage` and `GET /healthz` are implemented; `/readyz` is designed, not built yet.
+The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). `POST /v1/events`, `GET /v1/usage`, `GET /healthz` and `GET /readyz` are implemented.
 
 `/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032). `$METERING_TOKEN` below is the application token configured for the service, see [envs/README.md](envs/README.md); with `make up` and no secrets file it is the first mock token in `envs/mock.env`.
 
@@ -53,17 +53,51 @@ Probes, unauthenticated:
 
 ```sh
 curl -i http://127.0.0.1:3200/healthz   # 200: the process is alive
-curl -i http://127.0.0.1:3200/readyz    # 200: ready; 503: database unreachable or shutting down
+curl -i http://127.0.0.1:3200/readyz    # 200: ready; 503: database unreachable or shutting down, without Retry-After
 ```
 
+Every response carries `X-Request-Id`; a client may send its own (8 to 64 characters of `A-Z a-z 0-9 . _ -`).
+
 Retry on `503`, other `5xx` and timeouts with the same `event_id`s, honouring `Retry-After`; do not retry `400`, `401`, `413`, `415`.
+
+## Observability
+
+Logs are JSON on stdout, one line per request with `request_id`, `method`, `route`, `status`, `duration_ms`, `bytes` and `tenant_id` when known; tokens, bodies and query strings are never logged. `APP_LOG_LEVEL` sets the level; `/healthz` and `/readyz` are logged at `debug` (ADR 0040).
+
+Metrics and pprof are served by a separate internal server on `APP_INTERNAL_LISTEN_ADDR` (`:9090`), which no compose file publishes; the public port serves neither (ADR 0038). Reach it from inside the compose network:
+
+```sh
+docker exec metering-app-1 curl -s http://127.0.0.1:9090/metrics
+docker run --rm --network metering_default curlimages/curl:latest -s http://app:9090/metrics
+```
+
+A Prometheus on the compose network scrapes the target `app:9090`. There is no `tenant_id` label (ADR 0039). The metrics, in brief:
+
+| Metric | Meaning |
+|---|---|
+| `metering_events_received_total`, `_written_total`, `_duplicates_total` | Events of committed batches; actually inserted; the difference |
+| `metering_requests_rejected_total{code}` | Error responses by the stable error code |
+| `metering_ingest_queue_depth`, `metering_ingest_queue_capacity` | Queue length and its limit |
+| `metering_ingest_batch_events`, `_batch_requests`, `_flush_duration_seconds`, `_batches_total{result}` | Group commit: batch sizes, write duration, ok or failed |
+| `metering_http_requests_total`, `metering_http_request_duration_seconds` | By route pattern, method and status |
+| `metering_usage_read_duration_seconds` | Database time of a usage read |
+| `go_*`, `process_*` | Go runtime and process |
+
+Take a profile of the running service (the dev image has the Go toolchain):
+
+```sh
+docker exec metering-app-1 go tool pprof -top "http://127.0.0.1:9090/debug/pprof/profile?seconds=10"   # CPU
+docker exec metering-app-1 go tool pprof -top http://127.0.0.1:9090/debug/pprof/heap
+```
+
+The full reference, how the values are produced, the buckets and example queries: [docs/prometheus.md](docs/prometheus.md).
 
 ## Project structure
 
 ```
 api/openapi.yaml  the HTTP API contract
 cmd/metering/     the binary: HTTP server, the `healthcheck` and `migrate` subcommands
-internal/         config, httpapi (handlers, auth, validation), ingest (group commit), store (PostgreSQL)
+internal/         config, httpapi (handlers, auth, validation, request log), ingest (group commit), store (PostgreSQL), metrics (Prometheus), logging (slog)
 migrations/       SQL migrations, embedded in the binary
 redocly.yaml      OpenAPI lint rules for `make lint`
 Dockerfile        targets: dev (toolchain, linters, host user) and prod (static binary, distroless, non-root)

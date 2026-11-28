@@ -1,6 +1,6 @@
 # Architecture
 
-Status: **partly implemented.** Implemented so far: the binary with `GET /healthz` and the `healthcheck` and `migrate` subcommands, the Docker images and the compose stack, the configuration, the migrations, the ingest path `POST /v1/events` end to end (authentication, validation, the bounded queue, the group commit, the batch write) and the read path `GET /v1/usage`. Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
+Status: **partly implemented.** Implemented so far: the binary with `GET /healthz`, `GET /readyz` and the `healthcheck` and `migrate` subcommands, the Docker images and the compose stack, the configuration, the migrations, the ingest path `POST /v1/events` end to end (authentication, validation, the bounded queue, the group commit, the batch write) the read path `GET /v1/usage`, and the observability described below (metrics, logs, the internal port). Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
 
 ## Context
 
@@ -23,13 +23,15 @@ metering  ----------------->  PostgreSQL (the only store, ADR 0024)
 
 | Component | Package | Responsibility | State |
 |---|---|---|---|
-| HTTP server | `cmd/metering` | Listens, routes, server timeouts, `healthcheck` subcommand | implemented (`/healthz`, `POST /v1/events`, `GET /v1/usage`) |
+| HTTP server | `cmd/metering` | Listens (public and internal), routes, server timeouts, wiring, `healthcheck` subcommand | implemented (`/healthz`, `/readyz`, `POST /v1/events`, `GET /v1/usage`) |
 | Config | `internal/config` | Reads and validates environment variables at start (ADR 0016) | implemented |
-| HTTP API | `internal/httpapi` | Authentication, body limit, JSON decoding, all-or-nothing validation, error envelope, `POST /v1/events` and `GET /v1/usage` handlers, `/readyz` | implemented; `/readyz` *(designed)* |
+| HTTP API | `internal/httpapi` | Authentication, body limit, JSON decoding, all-or-nothing validation, error envelope, `POST /v1/events` and `GET /v1/usage` handlers, `/readyz`, request id and request log | implemented |
 | Ingest | `internal/ingest` | Bounded request queue, single writer, batch assembly by size or timer, group commit, result fan-out | implemented |
 | Store | `internal/store` | pgx: batch write, usage read | implemented |
 | Migrations | `migrations/`, `internal/migrate` | Tables `events`, `usage_hourly`; goose, embedded SQL, `metering migrate` (ADR 0037) | implemented |
-| Metrics and pprof | internal port | Prometheus metrics without `tenant_id` labels, pprof | *(designed)* |
+| Metrics | `internal/metrics` | Dedicated Prometheus registry; turns `ingest.Hooks` and `httpapi.RequestInfo` into metrics without `tenant_id` labels | implemented |
+| Logging | `internal/logging` | `slog` JSON logger that adds the request id of the context to every line | implemented |
+| Internal server | `cmd/metering` | `/metrics` and `/debug/pprof/` on `APP_INTERNAL_LISTEN_ADDR`, never published | implemented |
 
 Tables:
 
@@ -91,8 +93,15 @@ request -> auth                                                    401
 
 ### Shutdown
 
-SIGTERM → `/readyz` answers `503` *(designed)* → new requests are refused (`503 shutting_down`) → in-flight requests wait for their commits → the writer stops → the pool closes. One overall deadline bounds the sequence. Confirmed events are already committed; unconfirmed ones are retried by clients.
+SIGTERM → `/readyz` answers `503` → new requests are refused (`503 shutting_down`) → in-flight requests wait for their commits → the writer stops → the pool closes. One overall deadline bounds the sequence. Confirmed events are already committed; unconfirmed ones are retried by clients.
 
-Implemented so far: on SIGINT or SIGTERM the server stops accepting connections and waits for in-flight requests, then the ingester stops accepting (`ErrShuttingDown`), commits what is still queued, and the pool closes; one 10-second deadline covers it. The readiness probe and a test of shutdown under load are later work.
+Implemented so far: on SIGINT or SIGTERM the server stops accepting connections and waits for in-flight requests, then the ingester stops accepting (`ErrShuttingDown`), commits what is still queued, and the pool closes; one 10-second deadline covers it. `/readyz` already answers `503 shutting_down` once a shared flag (an `atomic.Bool` created in `serve()`) is set; the signal handler does not set it yet, and the tests of shutdown under load and of a database outage are later work.
+
+## Observability
+
+- **Probes.** `/healthz` is liveness: 200 while the process runs. `/readyz` is readiness: 200 with an empty body when the shutting-down flag is not set and a database ping (2-second timeout) succeeds, else `503` with `shutting_down` or `store_unavailable`, without `Retry-After`. Neither needs a token.
+- **Internal port.** A second server on `APP_INTERNAL_LISTEN_ADDR` serves `GET /metrics` and `/debug/pprof/`. No compose file publishes it, and the public mux serves neither (ADR 0038).
+- **Metrics.** A dedicated Prometheus registry in `internal/metrics`. `internal/ingest` and `internal/httpapi` do not import Prometheus: the ingester calls `Hooks.OnBatch` with the statistics of every batch, including the number of inserted rows that `store.WriteBatch` reports, and `httpapi.Observe` reports a `RequestInfo` per request. No metric has a tenant label (ADR 0039). The metric list, the data flow, the buckets and example queries are in [prometheus.md](prometheus.md).
+- **Logs.** `slog` JSON on stdout at `APP_LOG_LEVEL`, one line per request with the request id and, when known, the tenant; never tokens, bodies or query strings (ADR 0040). `X-Request-Id` is accepted only when it matches a strict pattern and is echoed in the response.
 
 Decisions behind this design are recorded in [adr/](adr/).
