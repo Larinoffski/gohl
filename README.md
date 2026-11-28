@@ -2,7 +2,7 @@
 
 A usage-metering service in Go: it ingests usage events and serves per-tenant usage summaries. PostgreSQL is the only store.
 
-At this stage the service ingests events (`POST /v1/events`, answered after the commit) and answers `GET /healthz`; reading usage and readiness come next.
+At this stage the service ingests events (`POST /v1/events`, answered after the commit), serves usage by hour, day and month (`GET /v1/usage`) and answers `GET /healthz`; readiness comes next.
 
 ## Getting started
 
@@ -22,7 +22,7 @@ Environments and secrets: [envs/README.md](envs/README.md). `make help` lists al
 
 ## API
 
-The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). At this stage `POST /v1/events` and `GET /healthz` are implemented; `GET /v1/usage` and `/readyz` are designed, not built yet.
+The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). At this stage `POST /v1/events`, `GET /v1/usage` and `GET /healthz` are implemented; `/readyz` is designed, not built yet.
 
 `/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032). `$METERING_TOKEN` below is the application token configured for the service, see [envs/README.md](envs/README.md); with `make up` and no secrets file it is the first mock token in `envs/mock.env`.
 
@@ -36,7 +36,7 @@ curl -i -X POST http://127.0.0.1:3200/v1/events \
 # 200 {"accepted":1}
 ```
 
-Read usage (`from` inclusive, `to` exclusive, UTC buckets):
+Read usage (`from` inclusive, `to` exclusive, both on a UTC boundary of the granularity; `hour`, `day` or `month`; at most 1000 buckets; empty buckets are omitted):
 
 ```sh
 curl -i -G http://127.0.0.1:3200/v1/usage \
@@ -44,7 +44,10 @@ curl -i -G http://127.0.0.1:3200/v1/usage \
   --data-urlencode tenant_id=acme --data-urlencode meter=search_request \
   --data-urlencode from=2026-11-01T00:00:00Z --data-urlencode to=2026-12-01T00:00:00Z \
   --data-urlencode granularity=day
+# 200 {"tenant_id":"acme",...,"buckets":[{"start":"2026-11-28T00:00:00Z","quantity":1,"events":1}]}
 ```
+
+A `+` in an offset must be sent as `%2B` (`--data-urlencode` does it); `Z` avoids the issue. `quantity` is an integer that may exceed 2^63: parse it with arbitrary-precision integers.
 
 Probes, unauthenticated:
 
