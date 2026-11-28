@@ -1,6 +1,8 @@
 # Overlay for ENV=test. Test run: no published ports, a separate database (POSTGRES_DB in envs/test.env).
 services:
   app:
+    # One image name per target: building one target never replaces the other.
+    image: metering-app:dev
     build:
       target: dev
     user: ${HOST_UID:?}:${HOST_GID:?}

@@ -55,8 +55,9 @@ test: ## Run tests (always ENV=test)
 # Postgres readiness is awaited by `run` through depends_on: service_healthy.
 # Migrations are applied to the test database first.
 # The stack is stopped afterwards; the exit code is the test run's.
+# The entrypoint is set explicitly, so the run never depends on the image's own.
 run-test:
-	@$(COMPOSE) run --rm app sh -ec 'go run ./cmd/metering migrate && go test -race ./...'; status=$$?; $(COMPOSE) down; exit $$status
+	@$(COMPOSE) run --rm --entrypoint sh app -ec 'go run ./cmd/metering migrate && go test -race ./...'; status=$$?; $(COMPOSE) down; exit $$status
 
 # Redocly CLI validates the contract (ADR 0036); offline, repository mounted read-only.
 REDOCLY_IMAGE := redocly/cli:2.84.0@sha256:235e87e26283b6b5f7899a82dc31417998273c550eb3eff832af800593aceadc

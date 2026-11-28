@@ -1,6 +1,8 @@
 # Overlay for ENV=production. Deployed environment. Secrets come from the platform, not files.
 services:
   app:
+    # One image name per target: building one target never replaces the other.
+    image: metering-app:prod
     build:
       target: prod
     environment:
