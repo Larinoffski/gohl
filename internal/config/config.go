@@ -31,6 +31,8 @@ const (
 	EnvFlushInterval   = "APP_INGEST_FLUSH_INTERVAL"
 	EnvCommitWait      = "APP_INGEST_COMMIT_WAIT"
 	EnvStoreTimeout    = "APP_STORE_TIMEOUT"
+	EnvShutdownTimeout = "APP_SHUTDOWN_TIMEOUT"
+	EnvDrainDelay      = "APP_SHUTDOWN_DRAIN_DELAY"
 )
 
 // MinTokenLength is the minimum length of an application token.
@@ -54,6 +56,11 @@ type Config struct {
 	OccurredAtPast   time.Duration
 	// Ingest holds the queue, batch and timeout settings of the group commit.
 	Ingest ingest.Config
+	// ShutdownTimeout bounds the whole shutdown, from the signal to the exit (ADR 0041).
+	ShutdownTimeout time.Duration
+	// DrainDelay is how long the service keeps its listener open after the signal,
+	// with /readyz answering 503, so that an orchestrator stops routing to it. May be 0.
+	DrainDelay time.Duration
 }
 
 // Load reads and validates the settings through getenv (os.Getenv in production).
@@ -149,6 +156,24 @@ func Load(getenv func(string) string) (Config, error) {
 	// gets 503 commit_timeout early while the write may still land (at-least-once).
 	if in := cfg.Ingest; in.FlushInterval > 0 && in.CommitWait > 0 && in.FlushInterval >= in.CommitWait {
 		fail("%s must be shorter than %s", EnvFlushInterval, EnvCommitWait)
+	}
+
+	if d, err := time.ParseDuration(getenv(EnvShutdownTimeout)); err != nil || d <= 0 {
+		fail("%s must be a positive duration such as 10s", EnvShutdownTimeout)
+	} else {
+		cfg.ShutdownTimeout = d
+	}
+	if d, err := time.ParseDuration(getenv(EnvDrainDelay)); err != nil || d < 0 {
+		fail("%s must be a duration of 0s or more, such as 0s or 5s", EnvDrainDelay)
+	} else {
+		cfg.DrainDelay = d
+	}
+	// After the drain delay, the last in-flight request waits at most the commit wait
+	// for its batch, and the batch being written then succeeds or fails within the
+	// store timeout. A shorter deadline would cut off requests that can still get 200.
+	if in := cfg.Ingest; cfg.ShutdownTimeout > 0 && in.CommitWait > 0 && in.WriteTimeout > 0 &&
+		cfg.ShutdownTimeout < cfg.DrainDelay+in.CommitWait+in.WriteTimeout {
+		fail("%s must be at least %s + %s + %s", EnvShutdownTimeout, EnvDrainDelay, EnvCommitWait, EnvStoreTimeout)
 	}
 
 	if len(errs) > 0 {
