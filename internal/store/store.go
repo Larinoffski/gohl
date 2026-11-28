@@ -1,4 +1,4 @@
-// Package store writes usage events and aggregates to PostgreSQL (ADR 0030, ADR 0031).
+// Package store writes usage events and aggregates to PostgreSQL and reads usage back (ADR 0030, ADR 0031).
 package store
 
 import (
@@ -120,4 +120,39 @@ func withRetry(ctx context.Context, fn func() error) error {
 		case <-time.After(time.Duration(attempt) * retryBackoff):
 		}
 	}
+}
+
+// usageSQL reads the hourly rows of [from, to) of one tenant and meter, a range scan of
+// the primary key (tenant_id, meter, bucket), and regroups them by the UTC hour, day or
+// month. The unit is explicit and the zone is UTC, so the session time zone is irrelevant
+// (ADR 0033). quantity stays numeric until the end and leaves as text, never as a float.
+const usageSQL = `
+SELECT date_trunc($5::text, bucket, 'UTC') AS start, sum(quantity)::text, sum(events)::bigint
+FROM usage_hourly
+WHERE tenant_id = $1 AND meter = $2 AND bucket >= $3 AND bucket < $4
+GROUP BY start
+ORDER BY start`
+
+// Usage returns the non-empty buckets of granularity g covering [from, to) for one
+// tenant and meter, ordered by start. Day and month buckets are computed here from the
+// hourly aggregates (ADR 0031). from and to must lie on a boundary of g (the caller validates).
+func (s *Store) Usage(ctx context.Context, tenant, meter string, from, to time.Time, g event.Granularity) ([]event.Bucket, error) {
+	rows, err := s.pool.Query(ctx, usageSQL, tenant, meter, from, to, string(g))
+	if err != nil {
+		return nil, fmt.Errorf("query usage: %w", err)
+	}
+	defer rows.Close()
+	buckets := []event.Bucket{}
+	for rows.Next() {
+		var b event.Bucket
+		if err := rows.Scan(&b.Start, &b.Quantity, &b.Events); err != nil {
+			return nil, fmt.Errorf("scan usage: %w", err)
+		}
+		b.Start = b.Start.UTC()
+		buckets = append(buckets, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read usage: %w", err)
+	}
+	return buckets, nil
 }
