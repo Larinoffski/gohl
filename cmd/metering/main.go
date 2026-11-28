@@ -1,0 +1,125 @@
+// Command metering is a usage-metering service.
+//
+// "metering" starts the HTTP server; "metering healthcheck" probes the running
+// server and exits 0 (healthy) or 1, for container healthchecks in images
+// without a shell or curl.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+const listenAddrEnv = "APP_LISTEN_ADDR"
+
+func main() {
+	var err error
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		err = healthcheck()
+	} else {
+		err = serve()
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "metering:", err)
+		os.Exit(1)
+	}
+}
+
+func listenAddr() (string, error) {
+	addr := os.Getenv(listenAddrEnv)
+	if addr == "" {
+		return "", fmt.Errorf("%s is required", listenAddrEnv)
+	}
+	return addr, nil
+}
+
+func serve() error {
+	addr, err := listenAddr()
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           newMux(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	slog.Info("listening", "addr", addr)
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return err
+	}
+	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func newMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
+}
+
+func healthcheck() error {
+	addr, err := listenAddr()
+	if err != nil {
+		return err
+	}
+	url, err := healthcheckURL(addr)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return checkHealth(ctx, url)
+}
+
+// healthcheckURL builds the loopback /healthz URL for a listen address.
+func healthcheckURL(listen string) (string, error) {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", err
+	}
+	return "http://" + net.JoinHostPort("127.0.0.1", port) + "/healthz", nil
+}
+
+func checkHealth(ctx context.Context, url string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthz: status %d", resp.StatusCode)
+	}
+	return nil
+}
