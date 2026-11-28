@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +22,25 @@ func TestHealthz(t *testing.T) {
 		newMux().ServeHTTP(rec, req)
 		if rec.Code != tt.want {
 			t.Errorf("%s /healthz: status %d, want %d", tt.method, rec.Code, tt.want)
+		}
+	}
+}
+
+func TestUnknownRoutesUseTheErrorEnvelope(t *testing.T) {
+	tests := []struct {
+		method, path string
+		want         int
+		code         string
+	}{
+		{http.MethodGet, "/nope", http.StatusNotFound, `"code":"not_found"`},
+		{http.MethodPost, "/healthz", http.StatusMethodNotAllowed, `"code":"method_not_allowed"`},
+	}
+	for _, tt := range tests {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, nil)
+		newHandler().ServeHTTP(rec, req)
+		if rec.Code != tt.want || !strings.Contains(rec.Body.String(), tt.code) {
+			t.Errorf("%s %s: %d %s", tt.method, tt.path, rec.Code, rec.Body.String())
 		}
 	}
 }

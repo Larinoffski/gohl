@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"metering/internal/config"
+	"metering/internal/httpapi"
 	"metering/internal/migrate"
+	"metering/internal/store"
 )
 
 const listenAddrEnv = "APP_LISTEN_ADDR"
@@ -63,21 +65,34 @@ func listenAddr() (string, error) {
 }
 
 func serve() error {
-	addr, err := listenAddr()
+	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := st.Ping(pingCtx); err != nil {
+		return fmt.Errorf("database is unreachable: %w", err)
+	}
+
+	addr := cfg.ListenAddr
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newMux(),
+		Handler:           newHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	slog.Info("listening", "addr", addr)
@@ -97,6 +112,9 @@ func serve() error {
 	}
 	return nil
 }
+
+// newHandler is the routed mux with 404 and 405 in the error envelope.
+func newHandler() http.Handler { return httpapi.EnvelopeRouting(newMux()) }
 
 func newMux() *http.ServeMux {
 	mux := http.NewServeMux()

@@ -1,6 +1,6 @@
 # Architecture
 
-Status: **designed, mostly not implemented.** Implemented so far: the binary with `GET /healthz` and the `healthcheck` subcommand, the Docker images and the compose stack. Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
+Status: **designed, mostly not implemented.** Implemented so far: the binary with `GET /healthz` and the `healthcheck` and `migrate` subcommands, the Docker images and the compose stack, the configuration, the migrations, the batch write of the store, and the HTTP building blocks (error envelope, authentication, request validation). The `POST /v1/events` route, the ingest queue and the group commit are not wired yet. Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
 
 ## Context
 
@@ -24,14 +24,14 @@ metering  ----------------->  PostgreSQL (the only store, ADR 0024)
 | Component | Package | Responsibility | State |
 |---|---|---|---|
 | HTTP server | `cmd/metering` | Listens, routes, server timeouts, `healthcheck` subcommand | implemented (`/healthz` only) |
-| Config | `internal/config` | Reads environment variables (ADR 0016) | *(designed)* |
-| HTTP API | `internal/httpapi` | Authentication, body limit, JSON decoding, all-or-nothing validation, error envelope, `/readyz` | *(designed)* |
+| Config | `internal/config` | Reads and validates environment variables at start (ADR 0016) | implemented |
+| HTTP API | `internal/httpapi` | Authentication, body limit, JSON decoding, all-or-nothing validation, error envelope, `/readyz` | building blocks implemented; routes and `/readyz` *(designed)* |
 | Ingest | `internal/ingest` | Bounded request queue, single writer, batch assembly by size or timer, group commit, result fan-out | *(designed)* |
-| Store | `internal/store` | pgx: batch write, usage read | *(designed)* |
-| Migrations | `migrations/` | Tables `events`, `usage_hourly` | *(designed)* |
+| Store | `internal/store` | pgx: batch write (implemented), usage read *(designed)* | partly implemented |
+| Migrations | `migrations/`, `internal/migrate` | Tables `events`, `usage_hourly`; goose, embedded SQL, `metering migrate` (ADR 0037) | implemented |
 | Metrics and pprof | internal port | Prometheus metrics without `tenant_id` labels, pprof | *(designed)* |
 
-Tables *(designed)*:
+Tables:
 
 - `events`: primary key `(tenant_id, event_id)` (ADR 0030); `subject_id`, `meter`, `quantity`, `occurred_at`, `received_at`.
 - `usage_hourly`: primary key `(tenant_id, meter, bucket)`, `quantity`, `events`; `bucket` is the UTC hour (ADR 0031, ADR 0033).

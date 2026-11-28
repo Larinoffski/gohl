@@ -75,12 +75,13 @@ All commands run in Docker through `make`:
 | Target | What it does |
 |---|---|
 | `make build` | Build the app image (`dev` target for `local`/`test`, `prod` for `staging`/`production`) |
-| `make up` / `make down` | Start the stack and wait until healthy / stop it |
-| `make test` | `go test -race ./...` in the `test` environment (separate database), whatever `ENV` is |
+| `make up` / `make down` | Start the stack and wait until healthy (`local` also applies migrations) / stop it |
+| `make migrate` | Apply database migrations for `ENV` (`metering migrate`, ADR 0037) |
+| `make test` | Migrate the test database, then `go test -race ./...` in the `test` environment (separate database), whatever `ENV` is |
 | `make lint` | Redocly CLI on `api/openapi.yaml`, `gofmt` check, `go vet`, `golangci-lint`, `govulncheck` |
 | `make fmt` | `gofmt -w .` |
 | `make hooks` | Install `.githooks/pre-commit`, which runs `make lint` and `make test` |
-| `make config ENV=<env>` | Validate the compose files; `staging` and `production` need `DATABASE_URL` in the shell |
+| `make config ENV=<env>` | Validate the compose files; `staging` and `production` need `DATABASE_URL` and `METERING_API_TOKENS` in the shell |
 
 Tests come first: write a failing test, then the code. `make lint` and `make test` must pass before a commit and in CI (ADR 0021).
 
