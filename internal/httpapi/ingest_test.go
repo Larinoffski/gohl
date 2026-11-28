@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"metering/internal/event"
 )
@@ -343,6 +344,56 @@ func TestDecodeEventsTooManyEvents(t *testing.T) {
 	}
 }
 
+func TestDecodeEventsHugeArrayIsNotMaterialised(t *testing.T) {
+	// The largest body of tiny elements: about 524000 of them.
+	items := strings.Repeat("1,", int(testLimits.MaxBodyBytes)/2-16) + "1"
+	huge := []byte(`{"events":[` + items + `]}`)
+	var fail *Failure
+	allocs := testing.AllocsPerRun(3, func() { _, fail = DecodeEvents(huge, testLimits, testNow) })
+	if fail == nil || !reflect.DeepEqual(summarize(fail.Details), []string{"-:events:invalid_length"}) {
+		t.Fatalf("failure = %+v", fail)
+	}
+	if allocs > 100 {
+		t.Errorf("%v allocations for an oversized array, want a constant few", allocs)
+	}
+}
+
+func TestDecodeEventsArrayLengthCountsTopLevelElements(t *testing.T) {
+	// Commas inside strings and nested values do not count as elements.
+	nested := `{"x":[1,2,3],"s":"a,b,]"}`
+	events := make([]string, 1000)
+	for i := range events {
+		events[i] = nested
+	}
+	_, fail := DecodeEvents([]byte(body(events...)), testLimits, testNow)
+	if fail == nil || len(fail.Details) != 1000 || fail.Details[0].Code != DetailUnknownField {
+		t.Fatalf("1000 nested elements: want one unknown_field per event, got %+v", fail)
+	}
+}
+
+func TestDecodeEventsUnknownFieldNameIsTruncated(t *testing.T) {
+	long := strings.Repeat("é", 100) // 200 bytes, 2 per rune
+	for name, b := range map[string]string{
+		"top level": `{"events":[` + evJSON() + `],"` + long + `":1}`,
+		"in event":  body(evJSON(long, `1`)),
+	} {
+		_, fail := DecodeEvents([]byte(b), testLimits, testNow)
+		if fail == nil || len(fail.Details) != 1 {
+			t.Fatalf("%s: failure = %+v", name, fail)
+		}
+		got := fail.Details[0].Field
+		if len(got) != 128 || !utf8.ValidString(got) || !strings.HasPrefix(long, got) {
+			t.Errorf("%s: field %q (%d bytes), want the first 128 bytes on a rune boundary", name, got, len(got))
+		}
+	}
+	// On a boundary inside a rune the cut goes back to the rune start.
+	odd := "a" + long
+	_, fail := DecodeEvents([]byte(body(evJSON(odd, `1`))), testLimits, testNow)
+	if got := fail.Details[0].Field; len(got) != 127 || !utf8.ValidString(got) {
+		t.Errorf("field %q (%d bytes), want 127 bytes", got, len(got))
+	}
+}
+
 // The validation_failed example of api/openapi.yaml, byte for byte.
 func TestDecodeEventsContractExample(t *testing.T) {
 	in := body(
@@ -508,6 +559,27 @@ func TestContractExamples(t *testing.T) {
 		tt.fail.Write(rec)
 		if strings.TrimSpace(rec.Body.String()) != tt.want {
 			t.Errorf("body = %s\nwant %s", rec.Body.String(), tt.want)
+		}
+	}
+}
+
+func TestHasDuplicateKeys(t *testing.T) {
+	tests := map[string]bool{
+		`{"a":1,"b":2}`:                   false,
+		`{"a":1,"a":2}`:                   true,
+		`{"meter":"a","meter":"b"}`:       true,
+		`{"a\"b":1,"a\"b":2}`:             true,
+		`{"a\\":1,"a":2}`:                 false,
+		`{"a":"b","b":1}`:                 false,
+		`{"a":{"b":1},"b":{"b":1}}`:       false,
+		`{"a":[{"x":1},{"x":1}],"x":[1]}`: false,
+		`{"a":[{"x":1,"x":2}]}`:           true,
+		`{"a":{"b":{}},"a":1}`:            true,
+		`{"s":"{\"a\":1,\"a\":2}"}`:       false,
+	}
+	for doc, want := range tests {
+		if got := hasDuplicateKeys([]byte(doc)); got != want {
+			t.Errorf("hasDuplicateKeys(%s) = %v, want %v", doc, got, want)
 		}
 	}
 }

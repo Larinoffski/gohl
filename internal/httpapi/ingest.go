@@ -85,7 +85,7 @@ func DecodeEvents(body []byte, lim IngestLimits, now time.Time) ([]event.Event, 
 	}
 	sort.Strings(unknown)
 	for _, name := range unknown {
-		requestLevel = append(requestLevel, Detail{Field: name, Code: DetailUnknownField, Message: "unknown field"})
+		requestLevel = append(requestLevel, Detail{Field: fieldName(name), Code: DetailUnknownField, Message: "unknown field"})
 	}
 
 	var items []json.RawMessage
@@ -93,10 +93,11 @@ func DecodeEvents(body []byte, lim IngestLimits, now time.Time) ([]event.Event, 
 	case kindMissing:
 		requestLevel = append(requestLevel, Detail{Field: "events", Code: DetailRequired, Message: "is required"})
 	case kindArray:
-		_ = json.Unmarshal(raw, &items) // valid by isSingleJSONObject
-		if len(items) < 1 || len(items) > event.MaxPerRequest {
+		// Counted before decoding, so an oversized array is never materialised.
+		if n := arrayLen(raw, event.MaxPerRequest); n < 1 || n > event.MaxPerRequest {
 			requestLevel = append(requestLevel, Detail{Field: "events", Code: DetailInvalidLength, Message: "must contain 1 to 1000 events"})
-			items = nil
+		} else {
+			_ = json.Unmarshal(raw, &items) // valid by isSingleJSONObject
 		}
 	default:
 		requestLevel = append(requestLevel, Detail{Field: "events", Code: DetailInvalidType, Message: "must be an array"})
@@ -146,50 +147,107 @@ func isSingleJSONObject(body []byte) bool {
 	return !hasDuplicateKeys(body)
 }
 
-// hasDuplicateKeys walks a valid JSON document and reports a repeated key in any object.
+// hasDuplicateKeys scans a valid JSON document and reports a repeated key in any
+// object. It works on the bytes, so values that are not object keys cost no allocation.
 func hasDuplicateKeys(body []byte) bool {
 	type frame struct {
-		keys      map[string]struct{} // nil for an array
+		object    bool
 		expectKey bool
+		keys      map[string]struct{}
 	}
 	var stack []frame
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.UseNumber()
-	afterValue := func() {
-		if n := len(stack); n > 0 && stack[n-1].keys != nil {
-			stack[n-1].expectKey = true
-		}
-	}
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return false // end of input; syntax was checked before
-		}
-		switch v := tok.(type) {
-		case json.Delim:
-			switch v {
-			case '{':
-				stack = append(stack, frame{keys: map[string]struct{}{}, expectKey: true})
-			case '[':
-				stack = append(stack, frame{})
-			default: // '}' or ']'
-				stack = stack[:len(stack)-1]
-				afterValue()
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '{':
+			stack = append(stack, frame{object: true, expectKey: true})
+		case '[':
+			stack = append(stack, frame{})
+		case '}', ']':
+			stack = stack[:len(stack)-1]
+		case ',':
+			if top := &stack[len(stack)-1]; top.object {
+				top.expectKey = true
 			}
-		case string:
-			if n := len(stack); n > 0 && stack[n-1].keys != nil && stack[n-1].expectKey {
-				if _, dup := stack[n-1].keys[v]; dup {
+		case '"':
+			end := stringEnd(body, i)
+			if n := len(stack); n > 0 && stack[n-1].object && stack[n-1].expectKey {
+				top := &stack[n-1]
+				key := decodeKey(body[i : end+1])
+				if _, dup := top.keys[key]; dup {
 					return true
 				}
-				stack[n-1].keys[v] = struct{}{}
-				stack[n-1].expectKey = false
-				continue
+				if top.keys == nil {
+					top.keys = map[string]struct{}{}
+				}
+				top.keys[key] = struct{}{}
+				top.expectKey = false
 			}
-			afterValue()
-		default:
-			afterValue()
+			i = end
 		}
 	}
+	return false
+}
+
+// stringEnd returns the index of the quote closing the JSON string that starts at i.
+func stringEnd(b []byte, i int) int {
+	for i++; i < len(b); i++ {
+		switch b[i] {
+		case '\\':
+			i++
+		case '"':
+			return i
+		}
+	}
+	return len(b) - 1 // unreachable for valid JSON
+}
+
+// decodeKey returns the value of a quoted JSON string, resolving escapes.
+func decodeKey(quoted []byte) string {
+	if bytes.IndexByte(quoted, '\\') < 0 {
+		return string(quoted[1 : len(quoted)-1])
+	}
+	var s string
+	_ = json.Unmarshal(quoted, &s) // valid: the document was checked
+	return s
+}
+
+// arrayLen counts the elements of a valid JSON array without decoding them,
+// stopping as soon as the count exceeds limit.
+func arrayLen(raw []byte, limit int) int {
+	if len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0 {
+		return 0
+	}
+	n, depth := 1, 0
+	for i := 0; i < len(raw) && n <= limit; i++ {
+		switch raw[i] {
+		case '"':
+			i = stringEnd(raw, i)
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		case ',':
+			if depth == 1 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// maxFieldName bounds an unknown field name echoed in a detail.
+const maxFieldName = 128
+
+// fieldName truncates an unknown field name to maxFieldName bytes on a rune boundary.
+func fieldName(name string) string {
+	if len(name) <= maxFieldName {
+		return name
+	}
+	cut := maxFieldName
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut]
 }
 
 type kind int
@@ -245,7 +303,7 @@ func validateEvent(raw json.RawMessage, lim IngestLimits, now time.Time) (event.
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return e, &Detail{Field: unknown[0], Code: DetailUnknownField, Message: "unknown field"}
+		return e, &Detail{Field: fieldName(unknown[0]), Code: DetailUnknownField, Message: "unknown field"}
 	}
 
 	var bad *Detail
