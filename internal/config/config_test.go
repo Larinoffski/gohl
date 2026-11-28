@@ -22,7 +22,7 @@ func env(overrides map[string]string) func(string) string {
 		"APP_INGEST_BATCH_MAX_EVENTS": "1000",
 		"APP_INGEST_FLUSH_INTERVAL":   "5ms",
 		"APP_INGEST_COMMIT_WAIT":      "2s",
-		"APP_STORE_WRITE_TIMEOUT":     "5s",
+		"APP_STORE_TIMEOUT":           "5s",
 	}
 	for k, v := range overrides {
 		if v == "-" {
@@ -86,8 +86,8 @@ func TestLoadErrors(t *testing.T) {
 		{"flush interval zero", map[string]string{"APP_INGEST_FLUSH_INTERVAL": "0s"}, "APP_INGEST_FLUSH_INTERVAL"},
 		{"commit wait not a duration", map[string]string{"APP_INGEST_COMMIT_WAIT": "2"}, "APP_INGEST_COMMIT_WAIT"},
 		{"commit wait negative", map[string]string{"APP_INGEST_COMMIT_WAIT": "-1s"}, "APP_INGEST_COMMIT_WAIT"},
-		{"write timeout missing", map[string]string{"APP_STORE_WRITE_TIMEOUT": "-"}, "APP_STORE_WRITE_TIMEOUT"},
-		{"write timeout zero", map[string]string{"APP_STORE_WRITE_TIMEOUT": "0"}, "APP_STORE_WRITE_TIMEOUT"},
+		{"write timeout missing", map[string]string{"APP_STORE_TIMEOUT": "-"}, "APP_STORE_TIMEOUT"},
+		{"write timeout zero", map[string]string{"APP_STORE_TIMEOUT": "0"}, "APP_STORE_TIMEOUT"},
 		{"past days above the cap", map[string]string{"APP_OCCURRED_AT_PAST_DAYS": "3651"}, "APP_OCCURRED_AT_PAST_DAYS"},
 		{"past days overflowing a duration", map[string]string{"APP_OCCURRED_AT_PAST_DAYS": "2147483647"}, "APP_OCCURRED_AT_PAST_DAYS"},
 		{"queue size above the cap", map[string]string{"APP_INGEST_QUEUE_SIZE": "100001"}, "APP_INGEST_QUEUE_SIZE"},
@@ -125,7 +125,7 @@ func TestLoadAcceptsTheUpperBounds(t *testing.T) {
 // A commit wait shorter than the store write timeout is allowed on purpose: the
 // client gets 503 early while the write may still land (at-least-once).
 func TestLoadAllowsCommitWaitShorterThanWriteTimeout(t *testing.T) {
-	if _, err := Load(env(map[string]string{"APP_INGEST_COMMIT_WAIT": "1s", "APP_STORE_WRITE_TIMEOUT": "30s"})); err != nil {
+	if _, err := Load(env(map[string]string{"APP_INGEST_COMMIT_WAIT": "1s", "APP_STORE_TIMEOUT": "30s"})); err != nil {
 		t.Fatal(err)
 	}
 }

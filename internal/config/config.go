@@ -26,7 +26,7 @@ const (
 	EnvBatchMaxEvents  = "APP_INGEST_BATCH_MAX_EVENTS"
 	EnvFlushInterval   = "APP_INGEST_FLUSH_INTERVAL"
 	EnvCommitWait      = "APP_INGEST_COMMIT_WAIT"
-	EnvWriteTimeout    = "APP_STORE_WRITE_TIMEOUT"
+	EnvStoreTimeout    = "APP_STORE_TIMEOUT"
 )
 
 // MinTokenLength is the minimum length of an application token.
@@ -113,7 +113,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}{
 		{EnvFlushInterval, &cfg.Ingest.FlushInterval},
 		{EnvCommitWait, &cfg.Ingest.CommitWait},
-		{EnvWriteTimeout, &cfg.Ingest.WriteTimeout},
+		{EnvStoreTimeout, &cfg.Ingest.WriteTimeout},
 	} {
 		if v, err := time.ParseDuration(getenv(d.name)); err != nil || v <= 0 {
 			fail("%s must be a positive duration such as 5ms or 2s", d.name)

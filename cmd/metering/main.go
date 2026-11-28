@@ -134,7 +134,7 @@ const (
 
 // newHandler is the routed mux with 404 and 405 in the error envelope;
 // /v1/* routes are authenticated. A usage read runs with the store timeout
-// APP_STORE_WRITE_TIMEOUT: one database deadline for every statement the service issues.
+// APP_STORE_TIMEOUT: one database deadline for every statement the service issues.
 func newHandler(cfg config.Config, in *ingest.Ingester, readUsage httpapi.UsageReader) http.Handler {
 	auth := httpapi.Authenticate(cfg.APITokens)
 	limits := httpapi.IngestLimits{
