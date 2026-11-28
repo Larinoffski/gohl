@@ -1,0 +1,53 @@
+# envs/
+
+Per-environment configuration. Files here are committed and contain no secrets, except the git-ignored `secrets/`.
+
+Environments: `local`, `test`, `staging`, `production` (ADR 0013).
+
+| File | Purpose |
+|---|---|
+| `local.env` | Local development |
+| `test.env` | Test run; CI uses it too (`ENV=test`) |
+| `staging.env`, `production.env` | Deployed environments |
+| `mock.env` | Obviously fake values for keys a fresh clone does not have; loaded for `local` and `test` only |
+| `secrets.env.example` | Template listing the keys of a secrets file; real keys commented out |
+| `secrets/` | Local secrets, ignored by git (only `.gitkeep` is tracked) |
+
+## Load order
+
+Later wins; the `--env-file` list is built in the `Makefile`.
+
+```
+envs/<env>.env
+      |
+      v
+envs/mock.env            (local and test only)
+      |
+      v
+$(SECRETS_DIR)/<env>.env (if present; SECRETS_DIR defaults to envs/secrets)
+      |
+      v
+shell environment        (only for keys defined in no file above)
+```
+
+## Where a variable goes
+
+- Non-secret configuration: `envs/<env>.env`.
+- Fake placeholders so that a fresh clone starts: `envs/mock.env`, one commented entry per key.
+- Real secrets: the secrets file for the environment. List the keys, commented out, in `secrets.env.example`.
+- `staging`, `production`: secrets are injected at deploy time from the platform secret store; in CI they come from GitHub Environments (ADR 0017). No secret files on disk.
+- `test`: no secrets; external services are stubbed.
+
+All variables used by compose are required (`${VAR:?}`, ADR 0015); the env files and `secrets.env.example` are the single list of required keys.
+
+## Precedence
+
+For a key defined in any loaded file, the file wins over the shell: the Makefile unsets those keys in the environment of every compose call. A key defined in no file passes through from the shell, which is how CI provides staging and production secrets.
+
+## Local setup
+
+1. Create the secrets file from the template:
+   ```sh
+   cp envs/secrets.env.example envs/secrets/local.env
+   ```
+2. Fill in the keys listed in the template, if any. Without one, mocks from `mock.env` apply.

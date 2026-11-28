@@ -1,0 +1,28 @@
+# Local, never committed
+.local
+CLAUDE.local.md
+.claude/settings.local.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Logs
+*.log
+
+# Secrets (keep in sync with .dockerignore)
+envs/secrets/*
+!envs/secrets/.gitkeep
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+.envrc
