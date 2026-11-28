@@ -45,8 +45,10 @@ sh: ## Open a shell in the app container
 test: ## Run tests (always ENV=test)
 	@$(MAKE) --no-print-directory ENV=test run-test
 
+# Postgres readiness is awaited by `run` through depends_on: service_healthy.
+# The stack is stopped afterwards; the exit code is the test run's.
 run-test:
-	$(COMPOSE) run --rm app go test -race ./...
+	@$(COMPOSE) run --rm app go test -race ./...; status=$$?; $(COMPOSE) down; exit $$status
 
 lint: ## Run gofmt check, go vet, golangci-lint and govulncheck
 	$(COMPOSE) run --rm --no-deps app sh -ec '\
