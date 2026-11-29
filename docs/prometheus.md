@@ -109,6 +109,7 @@ Labels come from small fixed sets. There is no `tenant_id` label and no other un
 | `metering_http_requests_total` | counter | `route`, `method`, `code` | Requests. `route` is the mux pattern without the method (`/v1/events`, `/v1/usage`, `/healthz`, `/readyz`) or `unmatched` for 404 and 405, never the raw path. `method` is one of `GET POST PUT PATCH DELETE HEAD OPTIONS` or `other`. `code` is the HTTP status as a number (`0` for an aborted connection). The error ratio: `5..` over all. |
 | `metering_http_request_duration_seconds` | histogram | `route`, `method`, `code` | Request duration as the client sees it from the server, including the wait for the commit. The same labels as the counter, so a fast `401` does not hide a slow `200`. |
 | `metering_usage_read_duration_seconds` | histogram | none | Database time of a usage read, failed reads included. Separates a slow query from a slow request. |
+| `metering_shutting_down` | gauge | none | 1 from the shutdown signal to the exit, else 0 (ADR 0041). The internal server closes last, so the drain is scrapable: `shutting_down` rejections and the queue going to 0 while this is 1 are a normal stop, not an incident. |
 | `go_*`, `process_*` | various | | Standard Go runtime and process collectors: goroutines, GC, memory, file descriptors. |
 
 ### Buckets
@@ -144,8 +145,13 @@ histogram_quantile(0.99, sum by (le, route) (rate(metering_http_request_duration
 # Share of 5xx answers
 sum(rate(metering_http_requests_total{code=~"5.."}[5m])) / sum(rate(metering_http_requests_total[5m]))
 
-# Failed batches per second
+# Failed batches per second: the database is refusing or hanging (ADR 0042)
 rate(metering_ingest_batches_total{result="failed"}[5m])
+
+# Instances that are draining
+sum(metering_shutting_down)
 ```
+
+Store errors are counted by `metering_ingest_batches_total{result="failed"}` (writes) and `metering_requests_rejected_total{code="store_unavailable"}` (writes and usage reads, per request); no separate store error counter is needed.
 
 Alerts and dashboards are not part of the MVP; the queries above are the starting points for them.

@@ -2,7 +2,7 @@
 
 A usage-metering service in Go: it ingests usage events and serves per-tenant usage summaries. PostgreSQL is the only store.
 
-At this stage the service ingests events (`POST /v1/events`, answered after the commit), serves usage by hour, day and month (`GET /v1/usage`), answers the probes `GET /healthz` and `GET /readyz`, and exposes Prometheus metrics and pprof on an internal port.
+At this stage the service ingests events (`POST /v1/events`, answered after the commit), serves usage by hour, day and month (`GET /v1/usage`), answers the probes `GET /healthz` and `GET /readyz`, exposes Prometheus metrics and pprof on an internal port, shuts down gracefully on SIGTERM and answers `503` while the database is unavailable.
 
 ## Getting started
 
@@ -92,6 +92,23 @@ docker exec metering-app-1 go tool pprof -top http://127.0.0.1:9090/debug/pprof/
 
 The full reference, how the values are produced, the buckets and example queries: [docs/prometheus.md](docs/prometheus.md).
 
+## Operations
+
+**Stopping.** SIGTERM or SIGINT starts a graceful shutdown; `docker stop` and `make down` send SIGTERM (ADR 0041):
+
+1. `/readyz` answers `503 shutting_down` at once, new `/v1/*` requests get `503 shutting_down` with `Retry-After: 1` and `Connection: close`;
+2. the listener stays open for `APP_SHUTDOWN_DRAIN_DELAY` (`0s` in `local`/`test`, `5s` in `staging`/`production`) so that a load balancer stops routing;
+3. the listener closes and in-flight requests get their real answers; then the queue is flushed, the pools and the internal server close.
+
+`APP_SHUTDOWN_TIMEOUT` (`10s` / `20s`) bounds all of it and must be at least drain delay + `APP_INGEST_COMMIT_WAIT` + `APP_STORE_TIMEOUT` (checked at start). The exit code is `0` for a clean shutdown and `1` if the deadline was hit; one line `shutdown finished` with `duration_ms` and `clean` is logged either way. A second signal exits at once with `1`. `stop_grace_period` of `app` in `compose.yaml` is `25s`, above every `APP_SHUTDOWN_TIMEOUT`; keep it so when raising the timeout, and give an orchestrator the same margin. An acknowledged event is never lost on any stop, `kill -9` included: a `200` is sent only after the commit.
+
+```sh
+docker stop metering-app-1; docker inspect -f '{{.State.ExitCode}}' metering-app-1   # 0
+docker logs metering-app-1 2>&1 | grep 'shutdown finished'
+```
+
+**Database outage.** Ingest answers `503 store_unavailable`, `commit_timeout` or `overloaded`, all with `Retry-After: 1`, and `/readyz` answers `503 store_unavailable`; memory stays bounded by the queue. Failed batches are not retried by the service: clients retry with the same `event_id`s. The service recovers by itself when the database is back (ADR 0042). `docker compose pause postgres` / `unpause` reproduces a hung database. Watch `metering_ingest_batches_total{result="failed"}`, `metering_requests_rejected_total{code}` and `metering_shutting_down` (see [docs/prometheus.md](docs/prometheus.md)); the details are in [docs/architecture.md](docs/architecture.md), "Shutdown" and "Failure modes".
+
 ## Project structure
 
 ```
@@ -116,7 +133,7 @@ All commands run in Docker through `make`:
 | `make build` | Build the app image (`dev` target for `local`/`test`, `prod` for `staging`/`production`) |
 | `make up` / `make down` | Start the stack and wait until healthy (`local` also applies migrations) / stop it |
 | `make migrate` | Apply database migrations for `ENV` (`metering migrate`, ADR 0037) |
-| `make test` | Migrate the test database, then `go test -race ./...` in the `test` environment (separate database), whatever `ENV` is |
+| `make test` | Migrate the test database, then `go test -race ./...` in the `test` environment (separate database), whatever `ENV` is; includes the shutdown and database-outage tests, which run the service as a child process (about 20 s) |
 | `make lint` | Redocly CLI on `api/openapi.yaml`, `gofmt` check, `go vet`, `golangci-lint`, `govulncheck` |
 | `make fmt` | `gofmt -w .` |
 | `make hooks` | Install `.githooks/pre-commit`, which runs `make lint` and `make test` |
