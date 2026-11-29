@@ -22,7 +22,7 @@ services:
       APP_SHUTDOWN_DRAIN_DELAY: ${APP_SHUTDOWN_DRAIN_DELAY:?}
       APP_SHUTDOWN_TIMEOUT: ${APP_SHUTDOWN_TIMEOUT:?}
     # Longer than the largest APP_SHUTDOWN_TIMEOUT of envs/ (20s), so that the service
-    # finishes its own shutdown before Docker sends SIGKILL (ADR 0041).
+    # finishes its own shutdown before Docker sends SIGKILL (ADR 0046).
     stop_grace_period: 25s
     depends_on:
       postgres:

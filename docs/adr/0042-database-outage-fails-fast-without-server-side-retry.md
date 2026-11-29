@@ -19,7 +19,7 @@ PostgreSQL can refuse connections (restart, failover) or hang (network partition
 - Requests that wait past `APP_INGEST_COMMIT_WAIT` get `503 commit_timeout`; a full queue answers `503 overloaded` at once. All carry `Retry-After: 1`. Never `200` for an unwritten event, never `500`.
 - `/readyz` answers `503 store_unavailable` while its ping fails, so an orchestrator stops routing; it recovers by itself.
 - Recovery needs no restart: the pools open new connections once the database answers again.
-- Tested with an in-test TCP proxy between the service and PostgreSQL (`cmd/metering/proxy_test.go`), which refuses connections or stops forwarding bytes; no Docker control from inside the test container.
+- How this is tested is in ADR 0047.
 
 ## Alternatives considered
 

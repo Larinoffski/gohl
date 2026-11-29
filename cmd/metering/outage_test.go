@@ -2,7 +2,7 @@ package main
 
 // Database outage tests: the service runs as a child process (shutdown_test.go) whose
 // DATABASE_URL goes through an in-test TCP proxy (proxy_test.go), so that the test can
-// refuse or hang the database without Docker control (ADR 0042).
+// refuse or hang the database without Docker control (ADR 0047).
 
 import (
 	"bufio"

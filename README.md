@@ -94,13 +94,13 @@ The full reference, how the values are produced, the buckets and example queries
 
 ## Operations
 
-**Stopping.** SIGTERM or SIGINT starts a graceful shutdown; `docker stop` and `make down` send SIGTERM (ADR 0041):
+**Stopping.** SIGTERM or SIGINT starts a graceful shutdown; `docker stop` and `make down` send SIGTERM (ADR 0041, ADR 0044, ADR 0045, ADR 0046):
 
 1. `/readyz` answers `503 shutting_down` at once, new `/v1/*` requests get `503 shutting_down` with `Retry-After: 1` and `Connection: close`;
 2. the listener stays open for `APP_SHUTDOWN_DRAIN_DELAY` (`0s` in `local`/`test`, `5s` in `staging`/`production`) so that a load balancer stops routing;
 3. the listener closes and in-flight requests get their real answers; then the queue is flushed, the pools and the internal server close.
 
-`APP_SHUTDOWN_TIMEOUT` (`10s` / `20s`) bounds all of it and must be at least drain delay + `APP_INGEST_COMMIT_WAIT` + `APP_STORE_TIMEOUT` (checked at start). The exit code is `0` for a clean shutdown and `1` if the deadline was hit; one line `shutdown finished` with `duration_ms` and `clean` is logged either way. A second signal exits at once with `1`. `stop_grace_period` of `app` in `compose.yaml` is `25s`, above every `APP_SHUTDOWN_TIMEOUT`; keep it so when raising the timeout, and give an orchestrator the same margin. An acknowledged event is never lost on any stop, `kill -9` included: a `200` is sent only after the commit.
+`APP_SHUTDOWN_TIMEOUT` (`10s` / `20s`) bounds all of it and must be at least drain delay + `APP_INGEST_COMMIT_WAIT` + `APP_STORE_TIMEOUT` (checked at start). The deadline is ADR 0041. The exit code is `0` for a clean shutdown and `1` if the deadline was hit; one line `shutdown finished` with `duration_ms` and `clean` is logged either way. A second signal exits at once with `1`. `stop_grace_period` of `app` in `compose.yaml` is `25s`, above every `APP_SHUTDOWN_TIMEOUT`; keep it so when raising the timeout, and give an orchestrator the same margin. An acknowledged event is never lost on any stop, `kill -9` included: a `200` is sent only after the commit.
 
 ```sh
 docker stop metering-app-1; docker inspect -f '{{.State.ExitCode}}' metering-app-1   # 0

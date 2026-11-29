@@ -76,7 +76,7 @@ func serve() error {
 	}
 	logger := logging.New(os.Stdout, cfg.LogLevel)
 	slog.SetDefault(logger)
-	// The first signal starts the shutdown, a second one exits at once (ADR 0041).
+	// The first signal starts the shutdown, a second one exits at once (ADR 0045).
 	// Registered before anything starts, so an early signal is not lost.
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)

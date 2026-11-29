@@ -93,7 +93,7 @@ request -> auth                                                    401
 
 ### Shutdown
 
-Implemented in `shutdown()` of `cmd/metering/main.go` (ADR 0041). One deadline, `APP_SHUTDOWN_TIMEOUT`, counts from the first signal.
+Implemented in `shutdown()` of `cmd/metering/main.go` (ADR 0041; drain delay ADR 0044; exit codes and second signal ADR 0045). One deadline, `APP_SHUTDOWN_TIMEOUT`, counts from the first signal.
 
 ```
 SIGTERM / SIGINT
@@ -113,12 +113,12 @@ second signal at any point -> log "second signal, exiting at once"; exit 1
 - **Guaranteed:** every event of a `200` is committed before the `200` is written, so no stop, clean, deadline-cut or `kill -9`, loses an acknowledged event (ADR 0029). A request whose handler started before the signal gets its real answer, provided the deadline is not hit. `APP_SHUTDOWN_TIMEOUT >= APP_SHUTDOWN_DRAIN_DELAY + APP_INGEST_COMMIT_WAIT + APP_STORE_TIMEOUT` is validated at start: after the drain, the last in-flight request waits at most the commit wait, and the batch being written ends within the store timeout.
 - **Not guaranteed:** a request that is still sending its body when the shutdown starts (up to the 10-second read timeout) may be cut off when the deadline is hit. Requests queued but abandoned by their clients (they already got `503 commit_timeout`) are committed in step 4 if the database allows; if the deadline is hit first they are dropped. Neither has a `200`.
 - **What a client does:** treat `503 shutting_down`, a connection refused and a reset alike: retry with the same body (the same `event_id`s), honouring `Retry-After` when present. A load balancer must take the instance out on `/readyz` `503` within `APP_SHUTDOWN_DRAIN_DELAY`.
-- **Operations:** `stop_grace_period` of `app` in `compose.yaml` (25s) is above every `APP_SHUTDOWN_TIMEOUT` (`10s` in `local`/`test`, `20s` in `staging`/`production`, where the drain delay is `5s`). An orchestrator's grace period must be likewise.
+- **Operations:** `stop_grace_period` of `app` in `compose.yaml` (25s) is above every `APP_SHUTDOWN_TIMEOUT` (`10s` in `local`/`test`, `20s` in `staging`/`production`, where the drain delay is `5s`; ADR 0046). An orchestrator's grace period must be likewise.
 - **Tested** (`cmd/metering/shutdown_test.go`, `outage_test.go`), with the real `main()` in a child process: SIGTERM under concurrent load (every acknowledged event stored exactly once, `usage_hourly` equal to the stored events, events of `shutting_down` and `overloaded` answers absent, no answer outside `200` and the contract's `503`s, transport errors only after the drain, `/readyz` `503` observed before the port was refused, exit 0 within the deadline, clean summary line); an in-flight request whose commit is held across the listener close still gets `200`; a second signal exits at once; a hit deadline exits 1 with `clean: false`.
 
 ## Failure modes
 
-Implemented behaviour when PostgreSQL is unavailable (ADR 0042, ADR 0034).
+Implemented behaviour when PostgreSQL is unavailable (ADR 0042, ADR 0034; tests ADR 0047).
 
 | Situation | Ingest answer | `/readyz` | Notes |
 |---|---|---|---|
