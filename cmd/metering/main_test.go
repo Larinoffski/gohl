@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"metering/internal/event"
 	"metering/internal/ingest"
+	"metering/internal/metrics"
 )
 
 func TestHealthz(t *testing.T) {
@@ -35,12 +38,18 @@ func TestHealthz(t *testing.T) {
 func offlineHandler(t *testing.T) http.Handler {
 	t.Helper()
 	cfg := testConfig()
-	in := ingest.New(func(context.Context, []event.Event) error { return nil }, cfg.Ingest)
+	in := ingest.New(func(context.Context, []event.Event) (int, error) { return 0, nil }, cfg.Ingest)
 	t.Cleanup(func() { _ = in.Shutdown(context.Background()) })
 	read := func(context.Context, string, string, time.Time, time.Time, event.Granularity) ([]event.Bucket, error) {
 		return nil, errors.New("no database")
 	}
-	return newHandler(cfg, in, read)
+	obs := observability{
+		Logger:       slog.New(slog.DiscardHandler),
+		Metrics:      metrics.New(),
+		Ping:         func(context.Context) error { return nil },
+		ShuttingDown: new(atomic.Bool),
+	}
+	return newHandler(cfg, in, read, obs)
 }
 
 func TestRoutingAndAuthenticationOrder(t *testing.T) {

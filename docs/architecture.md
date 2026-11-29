@@ -1,6 +1,6 @@
 # Architecture
 
-Status: **partly implemented.** Implemented so far: the binary with `GET /healthz` and the `healthcheck` and `migrate` subcommands, the Docker images and the compose stack, the configuration, the migrations, the ingest path `POST /v1/events` end to end (authentication, validation, the bounded queue, the group commit, the batch write) and the read path `GET /v1/usage`. Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
+Status: **partly implemented.** Implemented so far: the binary with `GET /healthz`, `GET /readyz` and the `healthcheck` and `migrate` subcommands, the Docker images and the compose stack, the configuration, the migrations, the ingest path `POST /v1/events` end to end (authentication, validation, the bounded queue, the group commit, the batch write) the read path `GET /v1/usage`, the observability described below (metrics, logs, the internal port), the graceful shutdown and the behaviour under a database outage. Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
 
 ## Context
 
@@ -23,13 +23,15 @@ metering  ----------------->  PostgreSQL (the only store, ADR 0024)
 
 | Component | Package | Responsibility | State |
 |---|---|---|---|
-| HTTP server | `cmd/metering` | Listens, routes, server timeouts, `healthcheck` subcommand | implemented (`/healthz`, `POST /v1/events`, `GET /v1/usage`) |
+| HTTP server | `cmd/metering` | Listens (public and internal), routes, server timeouts, wiring, `healthcheck` subcommand | implemented (`/healthz`, `/readyz`, `POST /v1/events`, `GET /v1/usage`) |
 | Config | `internal/config` | Reads and validates environment variables at start (ADR 0016) | implemented |
-| HTTP API | `internal/httpapi` | Authentication, body limit, JSON decoding, all-or-nothing validation, error envelope, `POST /v1/events` and `GET /v1/usage` handlers, `/readyz` | implemented; `/readyz` *(designed)* |
+| HTTP API | `internal/httpapi` | Authentication, body limit, JSON decoding, all-or-nothing validation, error envelope, `POST /v1/events` and `GET /v1/usage` handlers, `/readyz`, request id and request log | implemented |
 | Ingest | `internal/ingest` | Bounded request queue, single writer, batch assembly by size or timer, group commit, result fan-out | implemented |
-| Store | `internal/store` | pgx: batch write, usage read | implemented |
+| Store | `internal/store` | pgx: batch write on a one-connection write pool, usage read and ping on a read pool (ADR 0043) | implemented |
 | Migrations | `migrations/`, `internal/migrate` | Tables `events`, `usage_hourly`; goose, embedded SQL, `metering migrate` (ADR 0037) | implemented |
-| Metrics and pprof | internal port | Prometheus metrics without `tenant_id` labels, pprof | *(designed)* |
+| Metrics | `internal/metrics` | Dedicated Prometheus registry; turns `ingest.Hooks` and `httpapi.RequestInfo` into metrics without `tenant_id` labels | implemented |
+| Logging | `internal/logging` | `slog` JSON logger that adds the request id of the context to every line | implemented |
+| Internal server | `cmd/metering` | `/metrics` and `/debug/pprof/` on `APP_INTERNAL_LISTEN_ADDR`, never published | implemented |
 
 Tables:
 
@@ -91,8 +93,53 @@ request -> auth                                                    401
 
 ### Shutdown
 
-SIGTERM → `/readyz` answers `503` *(designed)* → new requests are refused (`503 shutting_down`) → in-flight requests wait for their commits → the writer stops → the pool closes. One overall deadline bounds the sequence. Confirmed events are already committed; unconfirmed ones are retried by clients.
+Implemented in `shutdown()` of `cmd/metering/main.go` (ADR 0041; drain delay ADR 0044; exit codes and second signal ADR 0045). One deadline, `APP_SHUTDOWN_TIMEOUT`, counts from the first signal.
 
-Implemented so far: on SIGINT or SIGTERM the server stops accepting connections and waits for in-flight requests, then the ingester stops accepting (`ErrShuttingDown`), commits what is still queued, and the pool closes; one 10-second deadline covers it. The readiness probe and a test of shutdown under load are later work.
+```
+SIGTERM / SIGINT
+  1. shutting-down flag set     /readyz -> 503 shutting_down (no Retry-After)
+                                new /v1/* -> 503 shutting_down, Retry-After: 1, Connection: close
+                                metering_shutting_down = 1
+  2. APP_SHUTDOWN_DRAIN_DELAY   listener still open, so routed requests get a 503, not a reset
+  3. http.Server.Shutdown       listener closed; in-flight requests finish; the ingester
+                                keeps writing, so each gets its real answer (200 or 503)
+  4. ingester Shutdown          queued requests nobody waits for any more are committed
+  5. pools closed
+  6. internal server closed     last, so the drain can be scraped
+  -> log "shutdown finished" {duration_ms, clean, cause}; exit 0, or 1 if the deadline was hit
+second signal at any point -> log "second signal, exiting at once"; exit 1
+```
+
+- **Guaranteed:** every event of a `200` is committed before the `200` is written, so no stop, clean, deadline-cut or `kill -9`, loses an acknowledged event (ADR 0029). A request whose handler started before the signal gets its real answer, provided the deadline is not hit. `APP_SHUTDOWN_TIMEOUT >= APP_SHUTDOWN_DRAIN_DELAY + APP_INGEST_COMMIT_WAIT + APP_STORE_TIMEOUT` is validated at start: after the drain, the last in-flight request waits at most the commit wait, and the batch being written ends within the store timeout.
+- **Not guaranteed:** a request that is still sending its body when the shutdown starts (up to the 10-second read timeout) may be cut off when the deadline is hit. Requests queued but abandoned by their clients (they already got `503 commit_timeout`) are committed in step 4 if the database allows; if the deadline is hit first they are dropped. Neither has a `200`.
+- **What a client does:** treat `503 shutting_down`, a connection refused and a reset alike: retry with the same body (the same `event_id`s), honouring `Retry-After` when present. A load balancer must take the instance out on `/readyz` `503` within `APP_SHUTDOWN_DRAIN_DELAY`.
+- **Operations:** `stop_grace_period` of `app` in `compose.yaml` (25s) is above every `APP_SHUTDOWN_TIMEOUT` (`10s` in `local`/`test`, `20s` in `staging`/`production`, where the drain delay is `5s`; ADR 0046). An orchestrator's grace period must be likewise.
+- **Tested** (`cmd/metering/shutdown_test.go`, `outage_test.go`), with the real `main()` in a child process: SIGTERM under concurrent load (every acknowledged event stored exactly once, `usage_hourly` equal to the stored events, events of `shutting_down` and `overloaded` answers absent, no answer outside `200` and the contract's `503`s, transport errors only after the drain, `/readyz` `503` observed before the port was refused, exit 0 within the deadline, clean summary line); an in-flight request whose commit is held across the listener close still gets `200`; a second signal exits at once; a hit deadline exits 1 with `clean: false`.
+
+## Failure modes
+
+Implemented behaviour when PostgreSQL is unavailable (ADR 0042, ADR 0034; tests ADR 0047).
+
+| Situation | Ingest answer | `/readyz` | Notes |
+|---|---|---|---|
+| Connections refused (restart, failover) | `503 store_unavailable` at once | `503 store_unavailable` | The batch fails on dial; nothing of it is written. |
+| Database hangs (partition, paused container) | `503 commit_timeout` after `APP_INGEST_COMMIT_WAIT`, then `503 overloaded` once the queue is full | `503 store_unavailable` after the 2 s ping timeout | Each batch fails after `APP_STORE_TIMEOUT`; the writer takes the next one. |
+| Slow database | `503 commit_timeout` for requests whose batch is late | 200 while the ping answers | The events may still commit; the retry is deduplicated. |
+| Heavy usage reads | unaffected | unaffected | The writer has its own one-connection pool (ADR 0043); reads queue only among themselves. |
+
+- `/readyz` pings the read pool only (ADR 0043): a broken write path shows up as `store_unavailable` answers and `metering_ingest_batches_total{result="failed"}`, not in `/readyz`. Startup verifies both pools and fails fast.
+- Every `503` carries `Retry-After: 1`; there is never a `200` for an unwritten event and never a `500`.
+- The service does not retry a failed batch; the client does. The only retry inside the store is the bounded deadlock / serialization retry within one store timeout.
+- Memory is bounded by `APP_INGEST_QUEUE_SIZE` and by the number of requests waiting at most the commit wait; it does not grow with the length of the outage.
+- Recovery needs no restart: the pools open new connections once the database answers.
+- **Tested** through an in-test TCP proxy between the child process and PostgreSQL (`cmd/metering/proxy_test.go`), in both modes, under sustained load from 16 (refused) or 128 (hung) concurrent clients for 3 s: only contract `503`s, the queue depth metric never above the capacity, the heap of the service flat (the maximum of the second half within 16 MiB of the first half), `/readyz` `503 store_unavailable`, recovery without a restart, events of `store_unavailable` and `overloaded` answers not written before the client retried, and after the client retries every event stored exactly once with `usage_hourly` equal to the stored events. A hung write returns on the store deadline.
+- Outside the test, `docker compose pause postgres` produces the hung mode and `docker compose stop postgres` makes connections fail at once, like the refused mode.
+
+## Observability
+
+- **Probes.** `/healthz` is liveness: 200 while the process runs. `/readyz` is readiness: 200 with an empty body when the shutting-down flag is not set and a database ping (2-second timeout) succeeds, else `503` with `shutting_down` or `store_unavailable`, without `Retry-After`. Neither needs a token.
+- **Internal port.** A second server on `APP_INTERNAL_LISTEN_ADDR` serves `GET /metrics` and `/debug/pprof/`. No compose file publishes it, and the public mux serves neither (ADR 0038).
+- **Metrics.** A dedicated Prometheus registry in `internal/metrics`. `internal/ingest` and `internal/httpapi` do not import Prometheus: the ingester calls `Hooks.OnBatch` with the statistics of every batch, including the number of inserted rows that `store.WriteBatch` reports, and `httpapi.Observe` reports a `RequestInfo` per request. No metric has a tenant label (ADR 0039). The metric list, the data flow, the buckets and example queries are in [prometheus.md](prometheus.md).
+- **Logs.** `slog` JSON on stdout at `APP_LOG_LEVEL`, one line per request with the request id and, when known, the tenant; never tokens, bodies or query strings (ADR 0040). `X-Request-Id` is accepted only when it matches a strict pattern and is echoed in the response.
 
 Decisions behind this design are recorded in [adr/](adr/).

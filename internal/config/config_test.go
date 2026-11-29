@@ -1,6 +1,7 @@
 package config
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ const validToken = "mock-token-0123456789abcdef0123456789abcdef"
 func env(overrides map[string]string) func(string) string {
 	m := map[string]string{ //nolint:gosec // fake credentials of a test fixture
 		"APP_LISTEN_ADDR":             ":8080",
+		"APP_INTERNAL_LISTEN_ADDR":    ":9090",
+		"APP_LOG_LEVEL":               "info",
 		"DATABASE_URL":                "postgres://u:p@db:5432/metering?sslmode=disable",
 		"METERING_API_TOKENS":         validToken,
 		"APP_MAX_BODY_BYTES":          "1048576",
@@ -23,6 +26,8 @@ func env(overrides map[string]string) func(string) string {
 		"APP_INGEST_FLUSH_INTERVAL":   "5ms",
 		"APP_INGEST_COMMIT_WAIT":      "2s",
 		"APP_STORE_TIMEOUT":           "5s",
+		"APP_SHUTDOWN_TIMEOUT":        "10s",
+		"APP_SHUTDOWN_DRAIN_DELAY":    "0s",
 	}
 	for k, v := range overrides {
 		if v == "-" {
@@ -58,6 +63,36 @@ func TestLoadValid(t *testing.T) {
 	if len(cfg.APITokens) != 2 || cfg.APITokens[1] != validToken+"-2" {
 		t.Errorf("tokens: %v", cfg.APITokens)
 	}
+	if cfg.ShutdownTimeout != 10*time.Second || cfg.DrainDelay != 0 {
+		t.Errorf("shutdown: timeout %v, drain delay %v", cfg.ShutdownTimeout, cfg.DrainDelay)
+	}
+}
+
+// The shutdown timeout must cover the drain delay, the commit wait of the last
+// in-flight request and the store timeout of the batch being written.
+func TestLoadShutdownTimeoutCoversTheDrain(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"APP_SHUTDOWN_DRAIN_DELAY": "3s", "APP_SHUTDOWN_TIMEOUT": "10s"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DrainDelay != 3*time.Second || cfg.ShutdownTimeout != 10*time.Second {
+		t.Errorf("shutdown: timeout %v, drain delay %v", cfg.ShutdownTimeout, cfg.DrainDelay)
+	}
+	want := "APP_SHUTDOWN_TIMEOUT must be at least APP_SHUTDOWN_DRAIN_DELAY + APP_INGEST_COMMIT_WAIT + APP_STORE_TIMEOUT"
+	if _, err := Load(env(map[string]string{"APP_SHUTDOWN_DRAIN_DELAY": "3001ms", "APP_SHUTDOWN_TIMEOUT": "10s"})); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
+func TestLoadLogLevels(t *testing.T) {
+	for in, want := range map[string]slog.Level{
+		"debug": slog.LevelDebug, "info": slog.LevelInfo, "warn": slog.LevelWarn, "error": slog.LevelError,
+	} {
+		cfg, err := Load(env(map[string]string{"APP_LOG_LEVEL": in}))
+		if err != nil || cfg.LogLevel != want || cfg.InternalListenAddr != ":9090" {
+			t.Errorf("%s: level %v, internal %q, err %v", in, cfg.LogLevel, cfg.InternalListenAddr, err)
+		}
+	}
 }
 
 func TestLoadErrors(t *testing.T) {
@@ -67,6 +102,11 @@ func TestLoadErrors(t *testing.T) {
 		want string
 	}{
 		{"missing listen addr", map[string]string{"APP_LISTEN_ADDR": "-"}, "APP_LISTEN_ADDR"},
+		{"missing internal listen addr", map[string]string{"APP_INTERNAL_LISTEN_ADDR": "-"}, "APP_INTERNAL_LISTEN_ADDR"},
+		{"internal listen addr without a port", map[string]string{"APP_INTERNAL_LISTEN_ADDR": "localhost"}, "APP_INTERNAL_LISTEN_ADDR"},
+		{"internal listen addr equals the public one", map[string]string{"APP_INTERNAL_LISTEN_ADDR": ":8080"}, "APP_INTERNAL_LISTEN_ADDR must differ from APP_LISTEN_ADDR"},
+		{"missing log level", map[string]string{"APP_LOG_LEVEL": "-"}, "APP_LOG_LEVEL"},
+		{"unknown log level", map[string]string{"APP_LOG_LEVEL": "trace"}, "APP_LOG_LEVEL"},
 		{"missing database url", map[string]string{"DATABASE_URL": "-"}, "DATABASE_URL"},
 		{"bad database url scheme", map[string]string{"DATABASE_URL": "mysql://x/y"}, "DATABASE_URL"},
 		{"missing tokens", map[string]string{"METERING_API_TOKENS": "-"}, "METERING_API_TOKENS"},
@@ -94,6 +134,12 @@ func TestLoadErrors(t *testing.T) {
 		{"body bytes above the cap", map[string]string{"APP_MAX_BODY_BYTES": "67108865"}, "APP_MAX_BODY_BYTES"},
 		{"batch max above the cap", map[string]string{"APP_INGEST_BATCH_MAX_EVENTS": "100001"}, "APP_INGEST_BATCH_MAX_EVENTS"},
 		{"flush interval equal to the commit wait", map[string]string{"APP_INGEST_FLUSH_INTERVAL": "2s", "APP_INGEST_COMMIT_WAIT": "2s"}, "APP_INGEST_FLUSH_INTERVAL must be shorter than APP_INGEST_COMMIT_WAIT"},
+		{"shutdown timeout missing", map[string]string{"APP_SHUTDOWN_TIMEOUT": "-"}, "APP_SHUTDOWN_TIMEOUT"},
+		{"shutdown timeout zero", map[string]string{"APP_SHUTDOWN_TIMEOUT": "0s"}, "APP_SHUTDOWN_TIMEOUT"},
+		{"shutdown timeout below commit wait and store timeout", map[string]string{"APP_SHUTDOWN_TIMEOUT": "6s"}, "APP_SHUTDOWN_TIMEOUT must be at least"},
+		{"drain delay missing", map[string]string{"APP_SHUTDOWN_DRAIN_DELAY": "-"}, "APP_SHUTDOWN_DRAIN_DELAY"},
+		{"drain delay negative", map[string]string{"APP_SHUTDOWN_DRAIN_DELAY": "-1s"}, "APP_SHUTDOWN_DRAIN_DELAY"},
+		{"drain delay not a duration", map[string]string{"APP_SHUTDOWN_DRAIN_DELAY": "soon"}, "APP_SHUTDOWN_DRAIN_DELAY"},
 		{"flush interval above the commit wait", map[string]string{"APP_INGEST_FLUSH_INTERVAL": "3s"}, "APP_INGEST_FLUSH_INTERVAL must be shorter than APP_INGEST_COMMIT_WAIT"},
 	}
 	for _, tt := range tests {
@@ -125,7 +171,7 @@ func TestLoadAcceptsTheUpperBounds(t *testing.T) {
 // A commit wait shorter than the store write timeout is allowed on purpose: the
 // client gets 503 early while the write may still land (at-least-once).
 func TestLoadAllowsCommitWaitShorterThanWriteTimeout(t *testing.T) {
-	if _, err := Load(env(map[string]string{"APP_INGEST_COMMIT_WAIT": "1s", "APP_STORE_TIMEOUT": "30s"})); err != nil {
+	if _, err := Load(env(map[string]string{"APP_INGEST_COMMIT_WAIT": "1s", "APP_STORE_TIMEOUT": "30s", "APP_SHUTDOWN_TIMEOUT": "31s"})); err != nil {
 		t.Fatal(err)
 	}
 }

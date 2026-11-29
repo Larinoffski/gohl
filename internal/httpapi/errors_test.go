@@ -89,3 +89,24 @@ func TestFailureWriteDetailsOmitIndexWhenAbsent(t *testing.T) {
 		t.Errorf("body = %s, want %s", rec.Body.String(), want)
 	}
 }
+
+// A code missing from AllErrorCodes would have no rejection series and could be mislabelled.
+func TestAllErrorCodesCoversTheFixedCodes(t *testing.T) {
+	seen := map[ErrorCode]bool{}
+	for _, c := range AllErrorCodes {
+		if seen[c] {
+			t.Errorf("%s is listed twice", c)
+		}
+		seen[c] = true
+	}
+	for c := range fixed {
+		if !seen[c] {
+			t.Errorf("%s is not in AllErrorCodes", c)
+		}
+	}
+	for _, c := range []ErrorCode{CodeValidationFailed, CodeRangeTooLarge, CodePayloadTooLarge} {
+		if !seen[c] {
+			t.Errorf("%s is not in AllErrorCodes", c)
+		}
+	}
+}

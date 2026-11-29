@@ -204,6 +204,7 @@ func UsageHandler(read UsageReader, timeout time.Duration) http.Handler {
 			fail.Write(w)
 			return
 		}
+		noteTenants(r.Context(), q.TenantID, 1)
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		buckets, err := read(ctx, q.TenantID, q.Meter, q.From, q.To, q.Granularity)

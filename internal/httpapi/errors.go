@@ -27,6 +27,13 @@ const (
 	CodeShuttingDown         ErrorCode = "shutting_down"
 )
 
+// AllErrorCodes lists every ErrorCode: the bounded set of values of the error code metric label.
+var AllErrorCodes = []ErrorCode{
+	CodeInvalidJSON, CodeValidationFailed, CodeRangeTooLarge, CodeUnauthorized, CodeNotFound,
+	CodeMethodNotAllowed, CodePayloadTooLarge, CodeUnsupportedMediaType, CodeInternalError,
+	CodeOverloaded, CodeCommitTimeout, CodeStoreUnavailable, CodeShuttingDown,
+}
+
 // DetailCode is a stable code of one validation error (api/openapi.yaml, DetailCode).
 type DetailCode string
 
@@ -84,7 +91,13 @@ var fixed = map[ErrorCode]fixedError{
 // WriteError writes the envelope for a code with a fixed text. The 503 codes carry
 // `Retry-After: 1`; unauthorized carries `WWW-Authenticate: Bearer`.
 // An unknown code is written as internal_error.
-func WriteError(w http.ResponseWriter, code ErrorCode) {
+func WriteError(w http.ResponseWriter, code ErrorCode) { writeFixed(w, code, true) }
+
+// WriteProbeError is WriteError for the probes: the same envelope, never `Retry-After`
+// (the orchestrator polls on its own schedule, api/openapi.yaml).
+func WriteProbeError(w http.ResponseWriter, code ErrorCode) { writeFixed(w, code, false) }
+
+func writeFixed(w http.ResponseWriter, code ErrorCode, retryAfter bool) {
 	spec, ok := fixed[code]
 	if !ok {
 		code, spec = CodeInternalError, fixed[CodeInternalError]
@@ -92,7 +105,7 @@ func WriteError(w http.ResponseWriter, code ErrorCode) {
 	if code == CodeUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	if spec.retryAfter {
+	if spec.retryAfter && retryAfter {
 		w.Header().Set("Retry-After", "1")
 	}
 	writeEnvelope(w, spec.status, code, spec.message, nil)
@@ -111,6 +124,7 @@ func writeEnvelope(w http.ResponseWriter, status int, code ErrorCode, message st
 			Details []Detail  `json:"details,omitempty"`
 		} `json:"error"`
 	}
+	reportError(w, code)
 	var b body
 	b.Error.Code, b.Error.Message, b.Error.Details = code, message, details
 	w.Header().Set("Content-Type", "application/json")

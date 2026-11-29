@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"metering/internal/event"
 	"metering/internal/ingest"
 )
 
@@ -26,10 +27,11 @@ func IngestHandler(in *ingest.Ingester, lim IngestLimits) http.Handler {
 			fail.Write(w)
 			return
 		}
+		noteTenants(r.Context(), events[0].TenantID, tenantCount(events))
 		if err := in.Submit(r.Context(), events); err != nil {
 			code := submitErrorCode(err)
 			if code == CodeInternalError {
-				slog.Error("ingest failed", "err", err)
+				slog.ErrorContext(r.Context(), "ingest failed", "err", err)
 			}
 			WriteError(w, code)
 			return
@@ -62,4 +64,19 @@ func submitErrorCode(err error) ErrorCode {
 	default:
 		return CodeInternalError
 	}
+}
+
+// tenantCount is the number of distinct tenants in events, which must not be empty.
+func tenantCount(events []event.Event) int {
+	first := events[0].TenantID
+	for i := 1; i < len(events); i++ {
+		if events[i].TenantID != first {
+			seen := map[string]struct{}{}
+			for _, e := range events {
+				seen[e.TenantID] = struct{}{}
+			}
+			return len(seen)
+		}
+	}
+	return 1
 }

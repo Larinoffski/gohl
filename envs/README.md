@@ -47,6 +47,8 @@ The application validates all of them at start and fails with a message naming t
 | Variable | Where | Meaning |
 |---|---|---|
 | `APP_LISTEN_ADDR` | the environment file | Listen address inside the container |
+| `APP_INTERNAL_LISTEN_ADDR` | the environment file | Listen address of the internal server with `/metrics` and `/debug/pprof/`, inside the container; differs from `APP_LISTEN_ADDR`. Never published in compose (ADR 0038) |
+| `APP_LOG_LEVEL` | the environment file | Minimum level of the JSON log: `debug`, `info`, `warn` or `error` (ADR 0040) |
 | `DATABASE_URL` | built in the `local` and `test` overlays; platform secret in `staging` and `production` | PostgreSQL connection string |
 | `METERING_API_TOKENS` | `mock.env` for `local` and `test`; platform secret in `staging` and `production` | Comma-separated application bearer tokens, at least one, each at least 32 characters |
 | `APP_MAX_BODY_BYTES` | the environment file | Body limit of `POST /v1/events`, at most 67108864 (64 MiB) (default 1048576) |
@@ -57,6 +59,8 @@ The application validates all of them at start and fails with a message naming t
 | `APP_INGEST_FLUSH_INTERVAL` | the environment file | A batch closes this long after its first request was queued, a Go duration, shorter than `APP_INGEST_COMMIT_WAIT` (default `5ms`) |
 | `APP_INGEST_COMMIT_WAIT` | the environment file | How long a request waits for its commit before `503 commit_timeout`, a Go duration (default `2s`). It may be shorter than `APP_STORE_TIMEOUT` on purpose: the client gets the `503` early while the write may still land, and its retry is deduplicated |
 | `APP_STORE_TIMEOUT` | the environment file | Timeout of one database operation: a batch write or a usage read, a Go duration (default `5s`) |
+| `APP_SHUTDOWN_DRAIN_DELAY` | the environment file | After SIGTERM, how long the listener stays open while `/readyz` answers `503 shutting_down` and new `/v1/*` requests get `503 shutting_down`, so that an orchestrator stops routing; a Go duration, `0s` allowed (`0s` in `local` and `test`, `5s` in `staging` and `production`) (ADR 0044) |
+| `APP_SHUTDOWN_TIMEOUT` | the environment file | Deadline of the whole shutdown, from the signal to the exit; at least `APP_SHUTDOWN_DRAIN_DELAY` + `APP_INGEST_COMMIT_WAIT` + `APP_STORE_TIMEOUT`. Exit code 1 when it is hit. `stop_grace_period` of `app` in `compose.yaml` (25s) must stay above it (`10s` in `local` and `test`, `20s` in `staging` and `production`) (ADR 0041, ADR 0046) |
 
 ## Precedence
 

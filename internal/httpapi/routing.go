@@ -9,6 +9,7 @@ func EnvelopeRouting(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h, pattern := mux.Handler(r)
 		if pattern != "" {
+			setRoute(r.Context(), pattern)
 			h.ServeHTTP(w, r)
 			return
 		}

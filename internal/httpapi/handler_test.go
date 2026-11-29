@@ -53,9 +53,9 @@ func assertError(t *testing.T, rec *httptest.ResponseRecorder, status int, code 
 func TestIngestHandlerAccepted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var written atomic.Int64
-		in := ingest.New(func(_ context.Context, events []event.Event) error {
+		in := ingest.New(func(_ context.Context, events []event.Event) (int, error) {
 			written.Add(int64(len(events)))
-			return nil
+			return len(events), nil
 		}, ingestConfig())
 		defer func() { _ = in.Shutdown(context.Background()) }()
 
@@ -77,7 +77,7 @@ func TestIngestHandlerAccepted(t *testing.T) {
 func TestIngestHandlerInvalidRequestIsNotSubmitted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int64
-		in := ingest.New(func(context.Context, []event.Event) error { calls.Add(1); return nil }, ingestConfig())
+		in := ingest.New(func(context.Context, []event.Event) (int, error) { calls.Add(1); return 0, nil }, ingestConfig())
 		defer func() { _ = in.Shutdown(context.Background()) }()
 
 		rec := postEvents(t, IngestHandler(in, handlerLimits), body(evJSON("occurred_at", nowJSON()), evJSON("quantity", "-1")))
@@ -91,8 +91,8 @@ func TestIngestHandlerInvalidRequestIsNotSubmitted(t *testing.T) {
 
 func TestIngestHandlerStoreFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		in := ingest.New(func(context.Context, []event.Event) error {
-			return errors.New(`pq: password authentication failed for user "metering"`)
+		in := ingest.New(func(context.Context, []event.Event) (int, error) {
+			return 0, errors.New(`pq: password authentication failed for user "metering"`)
 		}, ingestConfig())
 		defer func() { _ = in.Shutdown(context.Background()) }()
 
@@ -106,9 +106,9 @@ func TestIngestHandlerStoreFailure(t *testing.T) {
 
 func TestIngestHandlerCommitTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		in := ingest.New(func(ctx context.Context, _ []event.Event) error {
+		in := ingest.New(func(ctx context.Context, _ []event.Event) (int, error) {
 			<-ctx.Done() // the store hangs until the write timeout
-			return ctx.Err()
+			return 0, ctx.Err()
 		}, ingestConfig())
 		defer func() { _ = in.Shutdown(context.Background()) }()
 
@@ -123,7 +123,7 @@ func TestIngestHandlerOverloaded(t *testing.T) {
 		cfg := ingestConfig()
 		cfg.QueueSize = 1
 		cfg.BatchMaxEvents = 1
-		in := ingest.New(func(context.Context, []event.Event) error { <-release; return nil }, cfg)
+		in := ingest.New(func(context.Context, []event.Event) (int, error) { <-release; return 0, nil }, cfg)
 		defer func() { _ = in.Shutdown(context.Background()) }()
 		h := IngestHandler(in, handlerLimits)
 		e := body(evJSON("occurred_at", nowJSON()))
@@ -146,7 +146,7 @@ func TestIngestHandlerOverloaded(t *testing.T) {
 
 func TestIngestHandlerShuttingDown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		in := ingest.New(func(context.Context, []event.Event) error { return nil }, ingestConfig())
+		in := ingest.New(func(context.Context, []event.Event) (int, error) { return 0, nil }, ingestConfig())
 		if err := in.Shutdown(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +178,7 @@ func TestSubmitErrorCode(t *testing.T) {
 
 func TestIngestHandlerAbortsOnUnreadableBody(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		in := ingest.New(func(context.Context, []event.Event) error { return nil }, ingestConfig())
+		in := ingest.New(func(context.Context, []event.Event) (int, error) { return 0, nil }, ingestConfig())
 		defer func() { _ = in.Shutdown(context.Background()) }()
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/events", iotest.ErrReader(errors.New("connection reset")))
 		req.Header.Set("Content-Type", "application/json")

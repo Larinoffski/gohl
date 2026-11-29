@@ -8,6 +8,8 @@ services:
       context: .
     environment:
       APP_LISTEN_ADDR: ${APP_LISTEN_ADDR:?}
+      APP_INTERNAL_LISTEN_ADDR: ${APP_INTERNAL_LISTEN_ADDR:?}
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:?}
       METERING_API_TOKENS: ${METERING_API_TOKENS:?}
       APP_MAX_BODY_BYTES: ${APP_MAX_BODY_BYTES:?}
       APP_OCCURRED_AT_FUTURE: ${APP_OCCURRED_AT_FUTURE:?}
@@ -17,6 +19,11 @@ services:
       APP_INGEST_FLUSH_INTERVAL: ${APP_INGEST_FLUSH_INTERVAL:?}
       APP_INGEST_COMMIT_WAIT: ${APP_INGEST_COMMIT_WAIT:?}
       APP_STORE_TIMEOUT: ${APP_STORE_TIMEOUT:?}
+      APP_SHUTDOWN_DRAIN_DELAY: ${APP_SHUTDOWN_DRAIN_DELAY:?}
+      APP_SHUTDOWN_TIMEOUT: ${APP_SHUTDOWN_TIMEOUT:?}
+    # Longer than the largest APP_SHUTDOWN_TIMEOUT of envs/ (20s), so that the service
+    # finishes its own shutdown before Docker sends SIGKILL (ADR 0046).
+    stop_grace_period: 25s
     depends_on:
       postgres:
         condition: service_healthy
