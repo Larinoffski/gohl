@@ -199,8 +199,8 @@ func incomingRequestID(r *http.Request) string {
 	return values[0]
 }
 
-// validRequestID accepts 8 to 64 characters of A-Z a-z 0-9 . _ - : enough for a UUID
-// or a trace id, and nothing that could break a log line or a header.
+// validRequestID accepts 8 to 64 characters, each one of A-Z, a-z, 0-9, '.', '_' or '-'.
+// That is enough for a UUID or a trace id, and nothing that could break a log line or a header.
 func validRequestID(id string) bool {
 	if len(id) < 8 || len(id) > 64 {
 		return false
