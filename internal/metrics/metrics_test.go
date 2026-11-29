@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,5 +188,18 @@ func TestHandlerServesTheTextFormat(t *testing.T) {
 	}
 	if _, err := testutil.GatherAndLint(m.Registry, "metering_events_received_total"); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestShuttingDownGauge(t *testing.T) {
+	m := New()
+	var down atomic.Bool
+	m.ObserveShuttingDown(&down)
+	if got := value(t, m, "metering_shutting_down", nil); got != 0 {
+		t.Errorf("before shutdown: %v", got)
+	}
+	down.Store(true)
+	if got := value(t, m, "metering_shutting_down", nil); got != 1 {
+		t.Errorf("during shutdown: %v", got)
 	}
 }

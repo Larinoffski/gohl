@@ -11,6 +11,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -146,6 +147,20 @@ func (m *Metrics) ObserveQueue(depth func() int, capacity int) {
 			Help: "Capacity of the ingest queue, in requests (APP_INGEST_QUEUE_SIZE).",
 		}, func() float64 { return float64(capacity) }),
 	)
+}
+
+// ObserveShuttingDown exposes the shutting-down flag as a 0/1 gauge, read when the
+// registry is scraped: the internal server stays up until the end of the shutdown.
+func (m *Metrics) ObserveShuttingDown(shuttingDown *atomic.Bool) {
+	m.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "metering_shutting_down",
+		Help: "1 from the shutdown signal to the exit, else 0.",
+	}, func() float64 {
+		if shuttingDown.Load() {
+			return 1
+		}
+		return 0
+	}))
 }
 
 // ObserveRequest records a finished HTTP request (httpapi.Observe's callback): the request
