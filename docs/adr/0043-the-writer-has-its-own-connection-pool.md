@@ -16,7 +16,8 @@ Batch writes (ADR 0029) and usage reads (`GET /v1/usage`) used one `pgxpool` of 
 
 - `store.Open` opens two pools on the same `DATABASE_URL`: a read pool of the default size (or `pool_max_conns` of the URL) for `Usage` and `Ping`, and a write pool of one connection for `WriteBatch`. One connection, because there is one writer.
 - The pool size is not a new setting: nothing measured needs it yet. Stage 6 revisits it if several writers are introduced.
-- `/readyz` pings on the read pool, so a probe never waits behind a batch.
+- `/readyz` pings on the read pool, so a probe never waits behind a batch. Readiness therefore reflects the read path, and a burst of usage reads can delay the ping. A broken write path shows up as `store_unavailable` answers and `metering_ingest_batches_total{result="failed"}`, not in `/readyz`.
+- Startup checks both pools (`Store.Verify`): it pings the read pool, then acquires the write connection and pings it, and the service does not start when either fails.
 
 ## Alternatives considered
 

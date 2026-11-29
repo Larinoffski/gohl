@@ -87,7 +87,7 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	if err := st.Ping(startCtx); err != nil {
+	if err := st.Verify(startCtx); err != nil {
 		st.Close()
 		return fmt.Errorf("database is unreachable: %w", err)
 	}

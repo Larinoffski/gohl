@@ -59,6 +59,25 @@ func (s *Store) Close() {
 // Ping checks that the database is reachable (for readiness), on the read pool.
 func (s *Store) Ping(ctx context.Context) error { return s.reads.Ping(ctx) }
 
+// Verify checks both pools: it pings the read pool and acquires the write connection
+// and pings it, so that a broken write side fails at startup, not on the first batch.
+// /readyz uses Ping only: a ping on the write pool would queue behind the single
+// writer (ADR 0043).
+func (s *Store) Verify(ctx context.Context) error {
+	if err := s.reads.Ping(ctx); err != nil {
+		return fmt.Errorf("read pool: %w", err)
+	}
+	conn, err := s.writes.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("write pool: %w", err)
+	}
+	defer conn.Release()
+	if err := conn.Conn().Ping(ctx); err != nil {
+		return fmt.Errorf("write pool: %w", err)
+	}
+	return nil
+}
+
 // writeBatchSQL is one statement, hence one transaction, per batch:
 //  1. input: the events of the batch, the first occurrence of a (tenant_id, event_id) wins;
 //     rows are ordered by key so concurrent batches take row locks in the same order;

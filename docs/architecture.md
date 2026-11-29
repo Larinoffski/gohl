@@ -127,6 +127,7 @@ Implemented behaviour when PostgreSQL is unavailable (ADR 0042, ADR 0034).
 | Slow database | `503 commit_timeout` for requests whose batch is late | 200 while the ping answers | The events may still commit; the retry is deduplicated. |
 | Heavy usage reads | unaffected | unaffected | The writer has its own one-connection pool (ADR 0043); reads queue only among themselves. |
 
+- `/readyz` pings the read pool only (ADR 0043): a broken write path shows up as `store_unavailable` answers and `metering_ingest_batches_total{result="failed"}`, not in `/readyz`. Startup verifies both pools and fails fast.
 - Every `503` carries `Retry-After: 1`; there is never a `200` for an unwritten event and never a `500`.
 - The service does not retry a failed batch; the client does. The only retry inside the store is the bounded deadlock / serialization retry within one store timeout.
 - Memory is bounded by `APP_INGEST_QUEUE_SIZE` and by the number of requests waiting at most the commit wait; it does not grow with the length of the outage.

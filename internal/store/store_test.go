@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -328,6 +329,26 @@ func TestPing(t *testing.T) {
 	s, _ := newStore(t)
 	if err := s.Ping(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVerifyChecksBothPools(t *testing.T) {
+	good := testdb.Pool(t)
+	if err := New(good, good).Verify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// A write pool that cannot connect fails the check, whatever the read pool does.
+	cfg, err := pgxpool.ParseConfig("postgres://nobody@127.0.0.1:1/none?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bad.Close)
+	if err := New(good, bad).Verify(t.Context()); err == nil || !strings.Contains(err.Error(), "write pool") {
+		t.Fatalf("Verify with a broken write pool: %v", err)
 	}
 }
 
