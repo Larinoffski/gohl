@@ -99,12 +99,36 @@ func freePort(t *testing.T) string {
 	return port
 }
 
-// startChild runs the service with cfg and waits until /readyz answers 200.
+// errBind is a child that could not bind its port: another process took it between
+// freePort closing its listener and the child binding.
+var errBind = errors.New("the child could not bind its port")
+
+// startChild runs the service with cfg and waits until /readyz answers 200. When the
+// child fails to bind a port, it retries with new ports, a bounded number of times.
 func startChild(t *testing.T, cfg map[string]string) *child {
+	t.Helper()
+	const attempts = 5
+	for range attempts {
+		c, err := tryStartChild(t, cfg)
+		if err == nil {
+			return c
+		}
+		if !errors.Is(err, errBind) {
+			t.Fatal(err)
+		}
+		cfg = maps.Clone(cfg)
+		cfg["APP_LISTEN_ADDR"] = "127.0.0.1:" + freePort(t)
+		cfg["APP_INTERNAL_LISTEN_ADDR"] = "127.0.0.1:" + freePort(t)
+	}
+	t.Fatalf("the child could not bind its ports in %d attempts", attempts)
+	return nil
+}
+
+func tryStartChild(t *testing.T, cfg map[string]string) (*child, error) {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	c := &child{
 		cmd:      exec.CommandContext(context.Background(), exe), //nolint:gosec // the test binary itself
@@ -114,7 +138,9 @@ func startChild(t *testing.T, cfg map[string]string) *child {
 		exited:   make(chan struct{}),
 	}
 	// The race runtime sleeps 1s at exit by default; the tests time the exit.
-	env := []string{childEnv + "=1", "GORACE=atexit_sleep_ms=0"}
+	// The inherited GORACE is kept and the option is appended to it.
+	race := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
+	env := []string{childEnv + "=1", "GORACE=" + race}
 	for _, kv := range os.Environ() {
 		if k, _, _ := strings.Cut(kv, "="); cfg[k] == "" && k != childEnv && k != "GORACE" {
 			env = append(env, kv)
@@ -126,7 +152,7 @@ func startChild(t *testing.T, cfg map[string]string) *child {
 	c.cmd.Env = env
 	c.cmd.Stdout, c.cmd.Stderr = c.out, c.out
 	if err := c.cmd.Start(); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	go func() {
 		c.waitErr = c.cmd.Wait()
@@ -149,16 +175,19 @@ func startChild(t *testing.T, cfg map[string]string) *child {
 		if resp, err := httpGet(probeClient, c.url+"/readyz"); err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return c
+				return c, nil
 			}
 		}
 		select {
 		case <-c.exited:
-			t.Fatalf("the child exited at start: %v\n%s", c.waitErr, c.out.String())
+			if strings.Contains(c.out.String(), "address already in use") {
+				return nil, errBind
+			}
+			return nil, fmt.Errorf("the child exited at start: %w\n%s", c.waitErr, c.out.String())
 		case <-time.After(20 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the child is not ready:\n%s", c.out.String())
+			return nil, fmt.Errorf("the child is not ready:\n%s", c.out.String())
 		}
 	}
 }
@@ -512,7 +541,11 @@ func TestSecondSignalExitsAtOnce(t *testing.T) {
 	}))
 	c.signal(t, syscall.SIGTERM)
 	// The drain delay has started once /readyz answers 503.
+	pollUntil := time.Now().Add(3 * time.Second)
 	for {
+		if time.Now().After(pollUntil) {
+			t.Fatal("/readyz did not answer 503 within 3s of SIGTERM: the drain delay never started")
+		}
 		resp, err := httpGet(probeClient, c.url+"/readyz")
 		if err != nil {
 			t.Fatal(err)

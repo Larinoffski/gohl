@@ -296,7 +296,11 @@ func TestInFlightRequestGetsItsCommitDuringShutdown(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // queued, its batch write is held by the proxy
 	c.signal(t, syscall.SIGTERM)
 	// The listener closes (drain delay 0) while the request is still in flight.
+	closeBy := time.Now().Add(3 * time.Second)
 	for {
+		if time.Now().After(closeBy) {
+			t.Fatal("/healthz still answered 3s after SIGTERM: the listener did not close")
+		}
 		resp, err := httpGet(probeClient, c.url+"/healthz")
 		if err != nil {
 			break
@@ -305,7 +309,12 @@ func TestInFlightRequestGetsItsCommitDuringShutdown(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	p.Resume()
-	o := <-result
+	var o outcome
+	select {
+	case o = <-result:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the in-flight request got no answer within 15s of the network coming back")
+	}
 	if o.err != nil || o.status != http.StatusOK {
 		t.Fatalf("in-flight request: %d %s %v", o.status, o.body, o.err)
 	}
@@ -319,12 +328,16 @@ func TestInFlightRequestGetsItsCommitDuringShutdown(t *testing.T) {
 // process exits non-zero within the deadline and says so; nothing acknowledged is lost,
 // because nobody waits for the queued batches any more.
 func TestShutdownDeadlineExitsNonZero(t *testing.T) {
-	c, p := outageChild(t, map[string]string{"APP_SHUTDOWN_TIMEOUT": "2s", "APP_LOG_LEVEL": "info"})
+	// The timeout (3s) is above the config minimum (commit wait 1s + store timeout 1s), and
+	// the queued hung batches (6 x 1s) need twice as long: the deadline is hit whatever the
+	// timing of the signal.
+	const timeout = 3 * time.Second
+	c, p := outageChild(t, map[string]string{"APP_SHUTDOWN_TIMEOUT": timeout.String(), "APP_LOG_LEVEL": "info"})
 	tenant := testdb.Tenant(t)
 	p.Pause()
-	// Three requests of 1000 events: one batch each, each batch hangs for the store timeout.
+	// Six requests of 1000 events: one batch each, each batch hangs for the store timeout.
 	var wg sync.WaitGroup
-	outcomes := make([]outcome, 3)
+	outcomes := make([]outcome, 6)
 	for i := range outcomes {
 		events := make([]ev, 1000)
 		for j := range events {
@@ -335,13 +348,13 @@ func TestShutdownDeadlineExitsNonZero(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	signalled := time.Now()
 	c.signal(t, syscall.SIGTERM)
-	code := c.wait(t, 5*time.Second)
+	code := c.wait(t, timeout+3*time.Second)
 	wg.Wait()
 	if code == 0 {
 		t.Error("exit code 0 although the deadline was hit")
 	}
-	if took := c.exitedAt.Sub(signalled); took > 2500*time.Millisecond {
-		t.Errorf("exit %v after the signal, the deadline is 2s", took)
+	if took := c.exitedAt.Sub(signalled); took > timeout+500*time.Millisecond {
+		t.Errorf("exit %v after the signal, the deadline is %v", took, timeout)
 	}
 	if line := c.logLine(t, "shutdown finished"); line["clean"] != false {
 		t.Errorf("summary line %v", line)
