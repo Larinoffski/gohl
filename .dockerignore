@@ -28,3 +28,6 @@ compose*.yaml
 Makefile
 redocly.yaml
 *.md
+
+# Load test results
+loadtest/results

@@ -5,17 +5,17 @@ export SECRETS_DIR
 export HOST_UID := $(shell id -u)
 export HOST_GID := $(shell id -g)
 
-# Load order, later wins: envs/<env>.env -> envs/mock.env (local and test only) -> secrets file (if present).
-ENV_FILES := envs/$(ENV).env $(if $(filter local test,$(ENV)),envs/mock.env) $(wildcard $(SECRETS_FILE))
+# Load order, later wins: envs/<env>.env -> envs/mock.env (local, test and load only) -> secrets file (if present).
+ENV_FILES := envs/$(ENV).env $(if $(filter local test load,$(ENV)),envs/mock.env) $(wildcard $(SECRETS_FILE))
 # Keys defined in the loaded files. They are unset in the child environment so the files win over the shell;
 # keys defined in no file still pass through from the shell (CI provides staging and production secrets that way).
 ENV_FILE_KEYS := $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' $(ENV_FILES) | sort -u)
 
-COMPOSE := env $(addprefix -u ,$(ENV_FILE_KEYS)) docker compose -f compose.yaml -f compose.$(ENV).yaml \
+COMPOSE := env $(addprefix -u ,$(ENV_FILE_KEYS)) docker compose $(if $(filter load,$(ENV)),-p metering-load) -f compose.yaml -f compose.$(ENV).yaml \
 	$(addprefix --env-file ,$(ENV_FILES))
 
 .DEFAULT_GOAL := help
-.PHONY: help config build up migrate down ps logs sh test run-test lint fmt hooks
+.PHONY: help config build up migrate down ps logs sh test run-test load run-load lint fmt hooks
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -58,6 +58,17 @@ test: ## Run tests (always ENV=test)
 # The entrypoint is set explicitly, so the run never depends on the image's own.
 run-test:
 	@$(COMPOSE) run --rm --entrypoint sh app -ec 'go run ./cmd/metering migrate && go test -race ./...'; status=$$?; $(COMPOSE) down; exit $$status
+
+# Load tests (ADR 0048): k6 scenarios against the prod image, always in ENV=load. One scenario per run:
+# single, batch, duplicates, outage, or all. loadtest/run.sh starts and removes the stack;
+# results go to loadtest/results/ (git-ignored). Scenario parameters are LT_* variables (docs/performance.md).
+SCENARIO ?= single
+
+load: ## Run a k6 load scenario against the prod image: make load SCENARIO=single|batch|duplicates|outage|all
+	@$(MAKE) --no-print-directory ENV=load run-load
+
+run-load:
+	@COMPOSE='$(COMPOSE)' SCENARIO='$(SCENARIO)' sh loadtest/run.sh
 
 # Redocly CLI validates the contract (ADR 0036); offline, repository mounted read-only.
 REDOCLY_IMAGE := redocly/cli:2.84.0@sha256:235e87e26283b6b5f7899a82dc31417998273c550eb3eff832af800593aceadc
