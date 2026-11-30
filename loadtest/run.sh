@@ -20,6 +20,15 @@ case "$SCENARIO" in
   *) echo "unknown SCENARIO '$SCENARIO': single, batch, duplicates, outage or all" >&2; exit 2 ;;
 esac
 
+# One run at a time: every run uses the project metering-load and tears the whole project down when it
+# starts and when it exits, so a second run would destroy the first one's database mid-flight (and then be
+# destroyed by the first one's exit). Checked before the EXIT trap is set, so that refusing changes nothing.
+if [ -n "$(docker ps -q --filter label=com.docker.compose.project=metering-load)" ]; then
+  echo "load: another load run is in progress (containers of the project metering-load are running)." >&2
+  echo "load: wait for it to finish. If it is a leftover of a crashed run, remove it: make down ENV=load" >&2
+  exit 1
+fi
+
 STATS_PID=""
 PAUSE_PID=""
 stop_samplers() {
