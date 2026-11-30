@@ -64,7 +64,8 @@ sample_stats() {
 
 run_scenario() {
   sc=$1
-  stamp=$(date -u +%Y%m%d-%H%M%S)
+  # Local time, so the directory name matches the clock of whoever ran it and the file dates.
+  stamp=$(date +%Y%m%d-%H%M%S)
   RUN_ID="$sc-$stamp"
   dir="loadtest/results/$RUN_ID"
   mkdir -p "$dir"
