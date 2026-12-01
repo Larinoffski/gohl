@@ -225,6 +225,46 @@ func TestFlushIntervalCountsFromQueueing(t *testing.T) {
 	})
 }
 
+// Under backlog the flush interval of the next batch has already passed when the
+// writer gets to it; the requests already queued must still go into that batch
+// instead of racing the expired timer (one or two requests per batch).
+func TestBacklogIsTakenIntoOneBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeStore()
+		in := New(f.write, cfg(func(c *Config) {
+			c.QueueSize = 32
+			c.BatchMaxEvents = 1000
+			c.FlushInterval = 5 * time.Millisecond
+		}))
+
+		first := submitAsync(t.Context(), in, evs(0, 1))
+		time.Sleep(5 * time.Millisecond)
+		c1 := f.next(t)
+		var queued []<-chan error
+		// 20 requests: with the old random select all of them would land in one batch
+		// with a chance of about 2^-19, so the test is a reliable regression check.
+		for tag := 1; tag <= 20; tag++ {
+			queued = append(queued, submitAsync(t.Context(), in, evs(tag, 1)))
+		}
+		time.Sleep(10 * time.Millisecond) // the backlog is older than the flush interval
+		c1.reply <- nil
+		if err := result(t, first); err != nil {
+			t.Fatal(err)
+		}
+		c2 := f.next(t)
+		if len(c2.events) != 20 {
+			t.Fatalf("batch after the backlog has %d events, want all 20 queued requests", len(c2.events))
+		}
+		c2.reply <- nil
+		for _, ch := range queued {
+			if err := result(t, ch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shutdown(t, in)
+	})
+}
+
 func TestRequestIsNeverSplitAcrossBatches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newFakeStore()

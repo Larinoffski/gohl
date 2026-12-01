@@ -58,7 +58,8 @@ type Config struct {
 	// BatchMaxEvents closes a batch when the next request would exceed it.
 	// A batch always takes at least one request, whatever its size.
 	BatchMaxEvents int
-	// FlushInterval closes a batch this long after its first request was queued.
+	// FlushInterval closes a batch this long after its first request was queued,
+	// unless more requests are already waiting in the queue.
 	FlushInterval time.Duration
 	// CommitWait bounds how long Submit waits, from queueing to the batch result.
 	CommitWait time.Duration
@@ -166,8 +167,9 @@ func (in *Ingester) Shutdown(ctx context.Context) error {
 }
 
 // run is the writer: it collects whole requests into a batch until the next one
-// would exceed BatchMaxEvents or FlushInterval has passed since the first one was
-// queued, writes the batch, and repeats until the queue is closed and drained.
+// would exceed BatchMaxEvents, or the queue is empty and FlushInterval has passed
+// since the first one was queued (ADR 0049), writes the batch, and repeats until
+// the queue is closed and drained.
 func (in *Ingester) run() {
 	defer close(in.stopped)
 	var next *request // a request that did not fit into the previous batch
@@ -185,19 +187,28 @@ func (in *Ingester) run() {
 		timer := time.NewTimer(in.cfg.FlushInterval - time.Since(first.queued))
 	collect:
 		for n < in.cfg.BatchMaxEvents {
+			var r *request
+			var ok bool
+			// A request already queued is taken without looking at the timer: under
+			// backlog the timer is expired at creation, and a select over both ready
+			// cases would pick at random and close batches of one or two requests.
 			select {
-			case r, ok := <-in.queue:
-				if !ok {
-					break collect // shutting down: flush now, then exit
-				}
-				if n+len(r.events) > in.cfg.BatchMaxEvents {
-					next = r
+			case r, ok = <-in.queue:
+			default:
+				select {
+				case r, ok = <-in.queue:
+				case <-timer.C:
 					break collect
 				}
-				batch, n = append(batch, r), n+len(r.events)
-			case <-timer.C:
+			}
+			if !ok {
+				break collect // shutting down: flush now, then exit
+			}
+			if n+len(r.events) > in.cfg.BatchMaxEvents {
+				next = r
 				break collect
 			}
+			batch, n = append(batch, r), n+len(r.events)
 		}
 		timer.Stop()
 		in.flush(batch, n)

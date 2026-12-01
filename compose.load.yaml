@@ -1,0 +1,53 @@
+# Overlay for ENV=load. Load tests (ADR 0048): the prod image, migrations applied by `make load`, a database
+# dedicated to the load run, explicit CPU and memory limits. The Makefile runs this overlay as the compose
+# project `metering-load`, so its containers, network and data volume never touch the local stack.
+# Nothing here is published to the host.
+services:
+  app:
+    # The image production builds: one static binary on distroless, no toolchain.
+    image: metering-app:prod
+    build:
+      target: prod
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}?sslmode=disable
+    cpus: ${LOAD_APP_CPUS:?}
+    mem_limit: ${LOAD_APP_MEMORY:?}
+
+  postgres:
+    # A real volume (the project-scoped postgres-data of compose.yaml), not tmpfs: fsync and WAL I/O stay
+    # honest, which is the cost a commit-bound service pays. `make load` removes the volume around each run.
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    cpus: ${LOAD_POSTGRES_CPUS:?}
+    mem_limit: ${LOAD_POSTGRES_MEMORY:?}
+
+  # The load generator. Started only by `make load` (compose run), never by `up`.
+  k6:
+    image: grafana/k6:2.4.0@sha256:3d8e5c7f1d53ec59408c2ffbd9943602a0985ffcbd4a2430ec00f3ffca89796e
+    profiles: [load]
+    user: ${HOST_UID:?}:${HOST_GID:?}
+    environment:
+      LT_BASE_URL: http://app:8080
+      METERING_API_TOKENS: ${METERING_API_TOKENS:?}
+    volumes:
+      - ./loadtest:/loadtest:ro
+      - ./loadtest/results:/results
+    cpus: ${LOAD_K6_CPUS:?}
+    mem_limit: ${LOAD_K6_MEMORY:?}
+
+  # Scrapes the internal /metrics of app (never published) into loadtest/results/ while a scenario runs.
+  scraper:
+    image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+    profiles: [load]
+    user: ${HOST_UID:?}:${HOST_GID:?}
+    entrypoint: ["sh", "/loadtest/scrape.sh"]
+    environment:
+      SCRAPE_URL: http://app:9090/metrics
+      SCRAPE_INTERVAL: "2"
+    volumes:
+      - ./loadtest:/loadtest:ro
+      - ./loadtest/results:/results
+    cpus: "0.25"
+    mem_limit: 64m

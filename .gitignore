@@ -26,3 +26,6 @@ envs/secrets/*
 *.pfx
 id_rsa*
 .envrc
+
+# Load test results (make load)
+loadtest/results/

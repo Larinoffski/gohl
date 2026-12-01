@@ -92,6 +92,10 @@ docker exec metering-app-1 go tool pprof -top http://127.0.0.1:9090/debug/pprof/
 
 The full reference, how the values are produced, the buckets and example queries: [docs/prometheus.md](docs/prometheus.md).
 
+## Load testing
+
+`make load SCENARIO=single|batch|duplicates|outage|all` runs k6 scenarios (open model, ramp to saturation; `outage` pauses Postgres) against the `prod` image with fixed CPU and memory limits and a dedicated database, then checks that the stored events equal the acknowledged ones. Results go to `loadtest/results/` (git-ignored); the method, limits, data shape, how to reproduce and the baseline are in [docs/performance.md](docs/performance.md) (ADR 0048).
+
 ## Operations
 
 **Stopping.** SIGTERM or SIGINT starts a graceful shutdown; `docker stop` and `make down` send SIGTERM (ADR 0041, ADR 0044, ADR 0045, ADR 0046):
@@ -120,6 +124,8 @@ redocly.yaml      OpenAPI lint rules for `make lint`
 Dockerfile        targets: dev (toolchain, linters, host user) and prod (static binary, distroless, non-root)
 compose.yaml      services app and postgres; compose.<env>.yaml overlays per environment
 envs/             per-environment configuration
+loadtest/         k6 scenarios, `run.sh` and the result summariser behind `make load`; results in `loadtest/results/` (git-ignored)
+compose.load.yaml overlay for ENV=load: limits, k6 and scraper services
 docs/adr/         architecture decision records
 .githooks/        pre-commit script installed by `make hooks`
 ```
@@ -137,6 +143,7 @@ All commands run in Docker through `make`:
 | `make lint` | Redocly CLI on `api/openapi.yaml`, `gofmt` check, `go vet`, `golangci-lint`, `govulncheck` |
 | `make fmt` | `gofmt -w .` |
 | `make hooks` | Install `.githooks/pre-commit`, which runs `make lint` and `make test` |
+| `make load SCENARIO=<name>` | k6 load test against the `prod` image in `ENV=load` (see Load testing); leaves nothing running |
 | `make config ENV=<env>` | Validate the compose files; `staging` and `production` need `DATABASE_URL` and `METERING_API_TOKENS` in the shell |
 
 Tests come first: write a failing test, then the code. `make lint` and `make test` must pass before a commit and in CI (ADR 0021).

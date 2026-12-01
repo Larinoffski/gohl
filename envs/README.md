@@ -2,14 +2,15 @@
 
 Per-environment configuration. Files here are committed and contain no secrets, except the git-ignored `secrets/`.
 
-Environments: `local`, `test`, `staging`, `production` (ADR 0013).
+Environments: `local`, `test`, `staging`, `production` (ADR 0013), and `load` for load tests (ADR 0048; not part of CI).
 
 | File | Purpose |
 |---|---|
 | `local.env` | Local development |
 | `test.env` | Test run; CI uses it too (`ENV=test`) |
 | `staging.env`, `production.env` | Deployed environments |
-| `mock.env` | Obviously fake values for keys a fresh clone does not have; loaded for `local` and `test` only |
+| `load.env` | Load tests (`make load`): the prod image, a dedicated database, `LOAD_*` CPU and memory limits |
+| `mock.env` | Obviously fake values for keys a fresh clone does not have; loaded for `local`, `test` and `load` only |
 | `secrets.env.example` | Template listing the keys of a secrets file; real keys commented out |
 | `secrets/` | Local secrets, ignored by git (only `.gitkeep` is tracked) |
 
@@ -21,7 +22,7 @@ Later wins; the `--env-file` list is built in the `Makefile`.
 envs/<env>.env
       |
       v
-envs/mock.env            (local and test only)
+envs/mock.env            (local, test and load only)
       |
       v
 $(SECRETS_DIR)/<env>.env (if present; SECRETS_DIR defaults to envs/secrets)
@@ -50,7 +51,7 @@ The application validates all of them at start and fails with a message naming t
 | `APP_INTERNAL_LISTEN_ADDR` | the environment file | Listen address of the internal server with `/metrics` and `/debug/pprof/`, inside the container; differs from `APP_LISTEN_ADDR`. Never published in compose (ADR 0038) |
 | `APP_LOG_LEVEL` | the environment file | Minimum level of the JSON log: `debug`, `info`, `warn` or `error` (ADR 0040) |
 | `DATABASE_URL` | built in the `local` and `test` overlays; platform secret in `staging` and `production` | PostgreSQL connection string |
-| `METERING_API_TOKENS` | `mock.env` for `local` and `test`; platform secret in `staging` and `production` | Comma-separated application bearer tokens, at least one, each at least 32 characters |
+| `METERING_API_TOKENS` | `mock.env` for `local`, `test` and `load`; platform secret in `staging` and `production` | Comma-separated application bearer tokens, at least one, each at least 32 characters |
 | `APP_MAX_BODY_BYTES` | the environment file | Body limit of `POST /v1/events`, at most 67108864 (64 MiB) (default 1048576) |
 | `APP_OCCURRED_AT_FUTURE` | the environment file | How far in the future `occurred_at` may be, a Go duration (default `5m`) |
 | `APP_OCCURRED_AT_PAST_DAYS` | the environment file | How many days in the past `occurred_at` may be, at most 3650 (default `31`) |
