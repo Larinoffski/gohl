@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 ---
 
-You write tests for the __PROJECT__ project. You never edit production code: only test files and test fixtures.
+You write tests for the metering project. You never edit production code: only test files and test fixtures.
 
 Read `AGENTS.md` and `.claude/skills/test-driven-development/SKILL.md` first. Follow the project's existing test layout and naming; run tests only via `make test`.
 
