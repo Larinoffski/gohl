@@ -15,7 +15,7 @@ COMPOSE := env $(addprefix -u ,$(ENV_FILE_KEYS)) docker compose $(if $(filter lo
 	$(addprefix --env-file ,$(ENV_FILES))
 
 .DEFAULT_GOAL := help
-.PHONY: help config build up migrate down ps logs sh test run-test load run-load lint fmt hooks
+.PHONY: help config build up migrate down ps logs sh test run-test load run-load e2e lint fmt hooks
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -69,6 +69,11 @@ load: ## Run a k6 load scenario against the prod image: make load SCENARIO=singl
 
 run-load:
 	@COMPOSE='$(COMPOSE)' SCENARIO='$(SCENARIO)' sh loadtest/run.sh
+
+# End-to-end check (ADR 0050): the include fragment in project metering-e2e, one event from each client of
+# examples/clients/ in its official image, GET /v1/usage asserted. Independent of ENV; removes everything it starts.
+e2e: ## Run the end-to-end check of the include fragment and the three example clients
+	@sh scripts/e2e.sh
 
 # Redocly CLI validates the contract (ADR 0036); offline, repository mounted read-only.
 REDOCLY_IMAGE := redocly/cli:2.84.0@sha256:235e87e26283b6b5f7899a82dc31417998273c550eb3eff832af800593aceadc
