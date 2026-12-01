@@ -1,6 +1,6 @@
 # Architecture
 
-Status: **partly implemented.** Implemented so far: the binary with `GET /healthz`, `GET /readyz` and the `healthcheck` and `migrate` subcommands, the Docker images and the compose stack, the configuration, the migrations, the ingest path `POST /v1/events` end to end (authentication, validation, the bounded queue, the group commit, the batch write) the read path `GET /v1/usage`, the observability described below (metrics, logs, the internal port), the graceful shutdown and the behaviour under a database outage. Everything else below is the design that later stages build; parts not built yet are marked *(designed)*. The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
+Status: **the MVP is implemented.** The binary serves `POST /v1/events` (authentication, validation, the bounded queue, the group commit, the batch write), `GET /v1/usage`, `GET /healthz` and `GET /readyz`, and has the `healthcheck` and `migrate` subcommands. Around it: the configuration, the migrations, metrics, logs and the internal port, the graceful shutdown, the behaviour under a database outage, load tests ([performance.md](performance.md)), the Compose fragment and the example clients (see "Deployment" below). Not built, and out of the MVP: export of aggregates to billing (ADR 0035). The HTTP contract is [api/openapi.yaml](../api/openapi.yaml).
 
 ## Context
 
@@ -67,6 +67,8 @@ request
 ```
 
 - A request is never split across batches; it is committed or failed as a whole. A batch closes when the next request would exceed `APP_INGEST_BATCH_MAX_EVENTS` (at least 1000, the largest request) or `APP_INGEST_FLUSH_INTERVAL` after its first request was queued.
+- Drain rule (ADR 0049): while collecting a batch the writer first takes a request that is already in the queue, without waiting; it waits on the queue and the flush timer only when the queue is empty. Under backlog a batch therefore takes everything queued up to the size limit, and the timer closes a batch only when nothing is waiting. Without the rule the expired timer raced the queue and a batch held about two requests, which capped throughput by the number of commits.
+- The writer has its own one-connection pool, separate from the read pool used by `GET /v1/usage` and `/readyz` (ADR 0043), so heavy reads never delay a commit.
 - Duplicates are not inserted, so they never change `usage_hourly`. A repeat with a different payload keeps the first record.
 - The queue is bounded (`APP_INGEST_QUEUE_SIZE` requests) and a full queue is answered at once, so memory does not grow when Postgres is slow or down (ADR 0034).
 - A request waits for its batch at most `APP_INGEST_COMMIT_WAIT`, counted from queueing (`503 commit_timeout`). A request whose client goes away gets the same answer. Either way the events may still be committed, and the retry is deduplicated.
@@ -115,6 +117,14 @@ second signal at any point -> log "second signal, exiting at once"; exit 1
 - **What a client does:** treat `503 shutting_down`, a connection refused and a reset alike: retry with the same body (the same `event_id`s), honouring `Retry-After` when present. A load balancer must take the instance out on `/readyz` `503` within `APP_SHUTDOWN_DRAIN_DELAY`.
 - **Operations:** `stop_grace_period` of `app` in `compose.yaml` (25s) is above every `APP_SHUTDOWN_TIMEOUT` (`10s` in `local`/`test`, `20s` in `staging`/`production`, where the drain delay is `5s`; ADR 0046). An orchestrator's grace period must be likewise.
 - **Tested** (`cmd/metering/shutdown_test.go`, `outage_test.go`), with the real `main()` in a child process: SIGTERM under concurrent load (every acknowledged event stored exactly once, `usage_hourly` equal to the stored events, events of `shutting_down` and `overloaded` answers absent, no answer outside `200` and the contract's `503`s, transport errors only after the drain, `/readyz` `503` observed before the port was refused, exit 0 within the deadline, clean summary line); an in-flight request whose commit is held across the listener close still gets `200`; a second signal exits at once; a hit deadline exits 1 with `clean: false`.
+
+## Deployment
+
+- One binary, one process, one Postgres. The `prod` image is a static binary on distroless, non-root; the `dev` image has the toolchain (ADR 0020).
+- Two listeners: the public one (`APP_LISTEN_ADDR`, published on `127.0.0.1:3200` by the `local` overlay) and the internal one (`APP_INTERNAL_LISTEN_ADDR`, `/metrics` and pprof, never published, ADR 0038).
+- Migrations are not applied on start: `metering migrate` runs as a separate step (ADR 0037), in the Compose fragment as the one-shot `metering-migrate` service the app waits for.
+- [deploy/compose.include.yaml](../deploy/compose.include.yaml) runs the service with its own Postgres for another project to `include:` (ADR 0050). `make e2e` (`scripts/e2e.sh`) tests it with the three clients of [examples/clients/](../examples/clients/) in their official images.
+- Sizing and the measured limits: [performance.md](performance.md).
 
 ## Failure modes
 
