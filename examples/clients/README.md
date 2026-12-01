@@ -7,7 +7,8 @@ Each one:
 - reads the base URL and the application token from `METERING_URL` and `METERING_TOKEN`;
 - creates the event, with its `event_id` (UUID v4) and `occurred_at`, at the moment of the business event, in `new_event`, and sends the same body on every try, so a retry is deduplicated by `(tenant_id, event_id)`;
 - uses a 3-second timeout and at most 5 attempts;
-- retries on `503` and on timeouts or connection errors, waiting `Retry-After` seconds (1 to 30; 1 when absent or for a network error); any other status, `400`, `401`, `413`, `415` included, is an error, not retried.
+- retries on every `5xx` (`503` included) and on timeouts or connection errors, with the same body; a `4xx` (`400`, `401`, `413`, `415`) is an error, never retried;
+- waits `Retry-After` seconds when the server sends it (clamped to 1 to 30), otherwise an exponential backoff with jitter: `min(30, 2^attempt)` seconds times a random 0.5 to 1.
 
 Usage, with the stack of the repository root running (`make up`, then `METERING_TOKEN` is the first token of `envs/mock.env`):
 

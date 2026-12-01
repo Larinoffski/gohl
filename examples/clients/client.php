@@ -19,15 +19,15 @@ function send_event(array $event): string {
         'content' => json_encode(['events' => [$event]])]]); // the same body, the same event_id, on every try
     for ($attempt = 1; ; $attempt++) {
         $body = @file_get_contents(getenv('METERING_URL') . '/v1/events', false, $ctx);
-        $headers = $http_response_header ?? [];
+        $headers = http_get_last_response_headers() ?? [];
         $status = $body === false ? 0 : (int) substr($headers[0], 9, 3);
         if ($status === 200) return $body;
-        if (($status !== 0 && $status !== 503) || $attempt === ATTEMPTS) { // 400, 401, 413, 415 are not retried
+        if (($status !== 0 && $status < 500) || $attempt === ATTEMPTS) { // 4xx is not retried
             throw new RuntimeException("HTTP $status: $body");
         }
-        $delay = 1;
+        $delay = min(30, 2 ** $attempt) * mt_rand(500, 1000) / 1000; // backoff with jitter, unless Retry-After is given
         foreach ($headers as $h) if (stripos($h, 'Retry-After:') === 0) $delay = max(1, min(30, (int) substr($h, 12)));
-        sleep($delay);
+        usleep((int) ($delay * 1e6));
     }
 }
 

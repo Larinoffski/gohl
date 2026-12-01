@@ -15,6 +15,9 @@ def new_event(tenant, meter, quantity)
     occurred_at: Time.now.utc.iso8601 }
 end
 
+# Exponential, with jitter, when the server gave no Retry-After.
+def backoff(attempt) = [30, 2**attempt].min * rand(0.5..1.0)
+
 def send_event(event)
   body = JSON.generate(events: [event]) # the same body, the same event_id, on every try
   (1..ATTEMPTS).each do |attempt|
@@ -23,11 +26,11 @@ def send_event(event)
         http.post(URL.path, body, "Authorization" => "Bearer #{TOKEN}", "Content-Type" => "application/json")
       end
       return res.body if res.is_a?(Net::HTTPSuccess)
-      raise "HTTP #{res.code}: #{res.body}" if res.code != "503" || attempt == ATTEMPTS # 400, 401, 413, 415 are not retried
-      delay = res["Retry-After"].to_i.clamp(1, 30)
+      raise "HTTP #{res.code}: #{res.body}" if res.code.to_i < 500 || attempt == ATTEMPTS # 4xx is not retried
+      delay = res["Retry-After"] ? res["Retry-After"].to_i.clamp(1, 30) : backoff(attempt)
     rescue Net::OpenTimeout, Net::ReadTimeout, SystemCallError, IOError
       raise if attempt == ATTEMPTS
-      delay = 1
+      delay = backoff(attempt)
     end
     sleep delay
   end

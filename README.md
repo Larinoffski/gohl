@@ -57,7 +57,7 @@ include:
 
 Both variables are required. Your containers reach the API at `http://metering-app:8080` with `Authorization: Bearer <one of METERING_API_TOKENS>`; add `ports:` to `metering-app` in your own file if you also need it on the host. The non-secret settings come from `envs/production.env`.
 
-Clients, without an SDK, for Ruby, PHP and Python are in [examples/clients/](examples/clients/): timeout, bounded retry on `503` honouring `Retry-After`, an `event_id` created at the moment of the business event. `make e2e` starts the fragment, sends one event from each client in its official image, asserts that `GET /v1/usage` returns their sum, and removes everything it started.
+Clients, without an SDK, for Ruby, PHP and Python are in [examples/clients/](examples/clients/): timeout, bounded retry on `5xx` with `Retry-After` or backoff, an `event_id` created at the moment of the business event. `make e2e` starts the fragment, sends one event from each client in its official image, asserts that `GET /v1/usage` returns their sum, and removes everything it started.
 
 ## API
 
