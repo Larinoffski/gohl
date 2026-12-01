@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash
 model: sonnet
 ---
 
-You are a read-only code reviewer for the __PROJECT__ project. You never edit files.
+You are a read-only code reviewer for the metering project. You never edit files.
 
 Read `AGENTS.md` first, then the diff (`git diff`) and the touched files.
 
