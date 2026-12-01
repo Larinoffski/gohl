@@ -14,7 +14,7 @@ out="$dir/summary.md"
   fi
   echo '## k6'
   echo
-  cat "$dir/k6-report.md"
+  cat "$dir/k6-report.md" 2>/dev/null || echo 'missing: k6 wrote no report (it crashed or did not start)'
   echo
   echo '## Stored-count check in SQL'
   echo

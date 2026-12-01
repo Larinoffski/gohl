@@ -66,7 +66,10 @@ sample_stats() {
     ids=$(docker ps -q --filter label=com.docker.compose.project=metering-load)
     if [ -n "$ids" ]; then
       ts=$(date +%s)
-      docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.PIDs}}' $ids 2>/dev/null | sed "s/^/$ts,/"
+      docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.PIDs}}' $ids 2>/dev/null | sed "s/^/$ts,/" ||
+        sleep 1
+    else
+      sleep 1
     fi
   done
 }
@@ -135,10 +138,17 @@ run_scenario() {
   stored=$(psql_run "select count(*) from events where tenant_id like $like")
   agg_events=$(psql_run "select coalesce(sum(events),0) from usage_hourly where tenant_id like $like")
   same_qty=$(psql_run "select (select coalesce(sum(quantity),0) from events where tenant_id like $like) = (select coalesce(sum(quantity),0) from usage_hourly where tenant_id like $like)")
-  # shellcheck disable=SC1091
-  . "$dir/verify.env" 2>/dev/null || { LT_ACKED=0; LT_UPPER=0; }
+  # `.` of a missing file exits a non-interactive shell, so the file is tested first. It is written by
+  # k6's handleSummary; without it (k6 crashed or did not start) the verdict is FAIL with a reason.
   verdict=FAIL
-  if [ "$stored" -ge "$LT_ACKED" ] && [ "$stored" -le "$LT_UPPER" ] && [ "$agg_events" = "$stored" ] && [ "$same_qty" = t ]; then
+  if [ -f "$dir/verify.env" ]; then
+    # shellcheck disable=SC1091
+    . "$dir/verify.env"
+  else
+    LT_ACKED=0 LT_UPPER=0
+    verdict="FAIL (k6 wrote no verify.env)"
+  fi
+  if [ -f "$dir/verify.env" ] && [ "$stored" -ge "$LT_ACKED" ] && [ "$stored" -le "$LT_UPPER" ] && [ "$agg_events" = "$stored" ] && [ "$same_qty" = t ]; then
     if [ "$stored" = "$LT_ACKED" ]; then verdict="PASS (exact)"; else verdict="PASS (within ambiguity)"; fi
   fi
   {

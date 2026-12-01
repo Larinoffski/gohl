@@ -18,7 +18,7 @@ Under backlog the first request of the next batch has waited in the queue longer
 
 While collecting a batch, the writer first takes a request that is already in the queue without waiting; only when the queue is empty does it wait on the queue and the timer. A batch is therefore closed by the timer only when nothing is waiting, by size otherwise. Under backlog a batch takes everything queued, up to `APP_INGEST_BATCH_MAX_EVENTS`.
 
-A request still never waits for the timer longer than the interval from its queueing: the change only removes a race in favour of requests that are already there.
+With an empty queue (a trickle of requests) nothing changes: the batch waits for the timer as before. Under backlog the first request of a batch is already older than the interval, so its total wait is bounded not by the interval but by the batches ahead of it, each bounded by `APP_INGEST_BATCH_MAX_EVENTS` and its write time, and in the end by `APP_INGEST_COMMIT_WAIT`.
 
 ## Alternatives considered
 
