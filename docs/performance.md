@@ -4,7 +4,7 @@ How `metering` was measured, how to reproduce it, and what the numbers say. The 
 
 Numbers from a laptop are relative, not absolute: they compare scenarios and code versions on one machine under stated limits, and say nothing about a server. The method and the bottleneck matter more than the figures.
 
-Status: the rig is built and smoke-tested; the baseline tables below are filled from full runs and are marked where still empty.
+Status: baseline and before/after runs are filled in below; every number is from a named run.
 
 ## Environment
 
@@ -106,28 +106,84 @@ docker run --rm -v "$PWD/loadtest/results/profiles:/out" golang:1.27.4-trixie go
 
 ## Baseline
 
-To be filled from full runs of `make load SCENARIO=...`; every number comes from a run.
+Every number below comes from a run whose directory is named; the directories are git-ignored and stay on the machine that ran them. The baseline is the code before [ADR 0049](adr/0049-the-writer-drains-the-queue-before-the-flush-timer.md); the same scenarios after it are in [Bottleneck and fix](#bottleneck-and-fix-beforeafter).
+
+Statistics of a step are over its hold phase. "Events per batch" and "flush" are averages from `/metrics` over the step.
 
 ### single (1 event per request)
 
-_Placeholder: per-step table (offered req/s, achieved req/s and events/s, p50/p95/p99, outcomes by code, dropped iterations), saturation point, app and postgres CPU and memory at saturation._
+Run `single-20261130-005703`. First saturated step: s02 (2000 req/s offered), more than 0.1% of answers not `200`.
+
+| Step | Offered req/s | Achieved req/s | Events/s accepted | `200` % | `overloaded` % | p50 / p95 / p99 ms | Queue max/avg (256) | Events per batch | Flush ms | CPU % app / postgres / k6 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| s00 | 500 | 500 | 500 | 100.00 | 0.00 | 7.3 / 11.8 / 36.0 | 2 / 0.5 | 3 | 2.0 | 9 / 12 / 20 |
+| s01 | 1000 | 1000 | 1000 | 100.00 | 0.00 | 7.7 / 46.0 / 101.0 | 7 / 2.5 | 5 | 2.1 | 13 / 15 / 32 |
+| s02 | 2000 | 1995 | 1084 | 54.36 | 45.64 | 221.0 / 357.8 / 424.7 | 256 / 255.8 | 2 | 1.8 | 18 / 19 / 46 |
+| s03 | 4000 | 3998 | 1201 | 30.03 | 69.97 | 201.7 / 310.3 / 356.0 | 256 / 255.5 | 2 | 1.7 | 28 / 21 / 78 |
+| s07 | 16000 | 11959 | 894 | 7.47 | 92.53 | 270.5 / 479.8 / 662.2 | 256 / 255.0 | 2 | 2.2 | 58 / 19 / 186 |
+
+The ceiling is about 1100–1200 events per second, with the queue full, two events per batch and every container far from its CPU limit. Steps s04–s06 (omitted) only add more `overloaded`. The SQL check: PASS within ambiguity (173 775 acknowledged, 174 614 stored, 839 events of `commit_timeout` answers).
 
 ### batch (100 events per request)
 
-_Placeholder._
+Run `batch-20261129-225355`. First saturated step: s06 (300 req/s offered), p99 above 500 ms.
+
+| Step | Offered req/s | Achieved req/s | Events/s accepted | `200` % | `overloaded` % | p50 / p95 / p99 ms | Queue max/avg (256) | Events per batch | Flush ms | CPU % app / postgres / k6 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| s03 | 100 | 100 | 10000 | 100.00 | 0.00 | 11.9 / 15.3 / 21.7 | 1 / 0.1 | 103 | 4.5 | 11 / 31 / 33 |
+| s05 | 200 | 200 | 20005 | 100.00 | 0.00 | 11.5 / 21.9 / 36.0 | 2 / 0.5 | 174 | 5.6 | 17 / 52 / 55 |
+| s06 | 300 | 300 | 29995 | 100.00 | 0.00 | 91.7 / 529.7 / 627.9 | 130 / 31.3 | 199 | 6.6 | 24 / 74 / 84 |
+| s07 | 400 | 396 | 24975 | 63.03 | 36.97 | 994.9 / 1348.0 / 1650.0 | 256 / 248.6 | 195 | 7.8 | 28 / 70 / 108 |
+
+SQL check: PASS exact (2 665 200 events). Under backlog the batch stays at about two requests (200 events), the same pattern as `single`.
 
 ### duplicates (100 events per request, 20% repeats)
 
-_Placeholder._
+Run `duplicates-20261201-014807`. First saturated step: s07 (400 req/s offered). Up to s06 (300 req/s, 30 020 events/s) every answer is `200`, p99 249.8 ms; at s07 34.79% `overloaded`, p99 1465.5 ms, queue 256/254.8, about 200 events per batch. The picture matches `batch`: repeats cost no more than new events (`ON CONFLICT DO NOTHING`). SQL check: PASS within ambiguity (2 152 914 acknowledged, 2 157 856 stored; the upper bound includes rejected requests, whose events a later repeat may store).
 
 ### outage (postgres paused and resumed)
 
-_Placeholder: timeline of phases (before, during, recovery, after) with outcomes by code, queue depth, failed batches, app memory._
+Run `outage-20261201-015152`: 200 requests per second of one event, `postgres` paused at 40 s for 30 s (`docker compose pause`).
+
+| Phase | Achieved req/s | `200` % | `overloaded` % | `commit_timeout` % | p99 of `200` ms | Queue max/avg (256) | Failed batches | App RSS MiB max |
+|---|---|---|---|---|---|---|---|---|
+| before | 197 | 100.00 | 0.00 | 0.00 | 14.1 | 25 / 1.4 | 0 | 23 |
+| during | 198 | 1.41 | 94.14 | 4.44 | 12.2 | 256 / 228.0 | 6 | 32 |
+| recovery (10 s) | 200 | 94.45 | 5.55 | 0.00 | 120.2 | 39 / 6.8 | 0 | 29 |
+| after | 203 | 100.00 | 0.00 | 0.00 | 13.6 | 0 / 0.0 | 0 | 25 |
+
+During the pause the queue fills within the first seconds and new requests get `503 overloaded` at once; the requests already queued wait their `APP_INGEST_COMMIT_WAIT` (2 s) and get `503 commit_timeout` (the `p99 all` of the phase is 2002.6 ms). Each batch write fails at `APP_STORE_TIMEOUT` (5 s): six failed batches over 30 s. No `store_unavailable` was answered, because the commit wait (2 s) ends before the store timeout (5 s). Memory stays flat (32 MiB at most). After the resume the service is back to 100% `200` within the recovery window. SQL check: PASS within ambiguity (17 973 acknowledged, 18 231 stored, upper bound 18 237): some `commit_timeout` events were committed later, as the contract allows. This run is of the code before ADR 0049; the change does not touch the outage path.
 
 ### What limits first
 
-_Placeholder: the evidence (CPU of app, postgres and k6 per step, queue depth, flush duration, events per batch) and file paths of the runs._
+Before ADR 0049 the service was bound by the number of commits, not by CPU: in `single` the queue was full while `app` used under 30% and `postgres` about 20% of one core in the first saturated steps, with two events per batch and a flush of about 2 ms, which gives roughly 500 commits and 1000 events per second. `batch` saturated the same way at about 200 events per batch.
 
 ## Bottleneck and fix (before/after)
 
-_Placeholder for part B: the profile that found the bottleneck, the change, and the same scenario before and after._
+**Finding.** The metrics of the baseline already pointed at the writer (full queue, two events per batch, idle CPUs), so the cause was found by reading `internal/ingest/ingest.go` rather than with a CPU profile: the flush timer of a batch is counted from the queueing of its first request, so under backlog it is created already expired. The writer waited on the queue and the timer in one `select`; with both ready Go picks at random, so a batch took one more request about half of the time. A unit test (`TestBacklogIsTakenIntoOneBatch`) reproduced it: six queued requests went out as a batch of one.
+
+**Change.** [ADR 0049](adr/0049-the-writer-drains-the-queue-before-the-flush-timer.md): the writer takes requests already in the queue without waiting and looks at the timer only when the queue is empty.
+
+**single, before and after** (`single-20261130-005703` / `single-20261201-015612`):
+
+| Step | Offered req/s | Events/s before | Events/s after | `200` % before / after | p99 ms before / after | Events per batch before / after | CPU % app / postgres / k6 after |
+|---|---|---|---|---|---|---|---|
+| s01 | 1000 | 1000 | 1000 | 100.00 / 100.00 | 101.0 / 15.5 | 5 / 7 | 19 / 20 / 52 |
+| s02 | 2000 | 1084 | 2000 | 54.36 / 100.00 | 424.7 / 15.6 | 2 / 14 | 19 / 16 / 60 |
+| s03 | 4000 | 1201 | 4000 | 30.03 / 100.00 | 356.0 / 16.0 | 2 / 27 | 20 / 17 / 72 |
+| s05 | 8000 | 651 | 7973 | 8.32 / 100.00 | 825.6 / 19.8 | 2 / 52 | 32 / 25 / 114 |
+| s06 | 12000 | 898 | 11655 | 7.59 / 99.65 | 538.3 / 31.8 | 2 / 71 | 45 / 32 / 176 |
+| s07 | 16000 | 894 | 13027 | 7.47 / 98.22 | 662.2 / 60.6 | 2 / 82 | 46 / 36 / 180 |
+
+After the change `single` holds 8000 events per second with every answer `200` and p99 under 20 ms, and first saturates at 12 000 offered (0.35% `overloaded`). At that point k6 is at about 180% of its 2 CPUs while `app` is under 50% and `postgres` under 40%: **the load generator is the limit now, not the service**, so 13 000 events per second is a lower bound of the ceiling on this machine. SQL check: PASS exact (1 124 215 events).
+
+**batch, before and after** (`batch-20261129-225355` / `batch-20261201-020001`):
+
+| Step | Offered req/s | Events/s before / after | `200` % before / after | p99 ms before / after | Events per batch before / after | Flush ms after | postgres CPU % avg/max after |
+|---|---|---|---|---|---|---|---|
+| s06 | 300 | 29995 / 30000 | 100.00 / 100.00 | 627.9 / 84.3 | 199 / 286 | 8.3 | 68 / 74 |
+| s07 | 400 | 24975 / 34610 | 63.03 / 88.00 | 1650.0 / 1437.0 | 195 / 955 | 28.6 | 87 / 100 |
+
+300 requests per second (30 000 events per second) no longer saturates; 400 still does, now with batches close to `APP_INGEST_BATCH_MAX_EVENTS` (1000) and a flush of about 29 ms, so throughput is bound by the write of one large batch at a time. SQL check: PASS exact (2 881 900 events).
+
+**What would come next** (not done in the MVP): a load generator with more CPU or on another machine to find the real ceiling of `single`; for large batches, `COPY` into a staging table instead of a multi-row `INSERT`, measured the same way.
