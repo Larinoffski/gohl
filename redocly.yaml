@@ -1,0 +1,9 @@
+# Redocly CLI configuration for `make lint` (ADR 0036).
+# recommended-strict: the recommended ruleset with every warning raised to an error.
+extends:
+  - recommended-strict
+rules:
+  # The project has no license yet (README.md: "License TBD").
+  info-license: off
+  # /healthz and /readyz have no client errors to describe; the other operations declare theirs.
+  operation-4xx-response: off

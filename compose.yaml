@@ -1,0 +1,51 @@
+# Base services shared by all environments.
+# Run via make: compose.yaml + compose.$(ENV).yaml.
+name: metering
+
+services:
+  app:
+    build:
+      context: .
+    environment:
+      APP_LISTEN_ADDR: ${APP_LISTEN_ADDR:?}
+      APP_INTERNAL_LISTEN_ADDR: ${APP_INTERNAL_LISTEN_ADDR:?}
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:?}
+      METERING_API_TOKENS: ${METERING_API_TOKENS:?}
+      APP_MAX_BODY_BYTES: ${APP_MAX_BODY_BYTES:?}
+      APP_OCCURRED_AT_FUTURE: ${APP_OCCURRED_AT_FUTURE:?}
+      APP_OCCURRED_AT_PAST_DAYS: ${APP_OCCURRED_AT_PAST_DAYS:?}
+      APP_INGEST_QUEUE_SIZE: ${APP_INGEST_QUEUE_SIZE:?}
+      APP_INGEST_BATCH_MAX_EVENTS: ${APP_INGEST_BATCH_MAX_EVENTS:?}
+      APP_INGEST_FLUSH_INTERVAL: ${APP_INGEST_FLUSH_INTERVAL:?}
+      APP_INGEST_COMMIT_WAIT: ${APP_INGEST_COMMIT_WAIT:?}
+      APP_STORE_TIMEOUT: ${APP_STORE_TIMEOUT:?}
+      APP_SHUTDOWN_DRAIN_DELAY: ${APP_SHUTDOWN_DRAIN_DELAY:?}
+      APP_SHUTDOWN_TIMEOUT: ${APP_SHUTDOWN_TIMEOUT:?}
+    # Longer than the largest APP_SHUTDOWN_TIMEOUT of envs/ (20s), so that the service
+    # finishes its own shutdown before Docker sends SIGKILL (ADR 0046).
+    stop_grace_period: 25s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "metering", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # Disabled in staging and production: the database comes from the platform.
+  postgres:
+    image: postgres:18.7-alpine3.24
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  postgres-data:
+  go-cache:

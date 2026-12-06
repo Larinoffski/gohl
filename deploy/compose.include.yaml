@@ -1,0 +1,67 @@
+# Compose fragment: metering with its own Postgres, for another project to `include:` (ADR 0050).
+#
+#   include:
+#     - path: ../metering/deploy/compose.include.yaml
+#       env_file: metering.env        # or export the variables below
+#
+# Required variables (no defaults, ADR 0015):
+#   METERING_POSTGRES_PASSWORD  password of the metering database; URL-safe characters only
+#   METERING_API_TOKENS         comma-separated application bearer tokens, each at least 32 characters
+#
+# Inside the compose network the API is http://metering-app:8080. Nothing is published to the host
+# (add `ports:` in your own file if you need it); Postgres and the internal metrics port stay private.
+# Non-secret settings come from envs/production.env, the same file as the production deployment.
+services:
+  metering-postgres:
+    image: postgres:18.7-alpine3.24
+    environment:
+      POSTGRES_DB: metering
+      POSTGRES_USER: metering
+      POSTGRES_PASSWORD: ${METERING_POSTGRES_PASSWORD:?}
+    volumes:
+      - metering-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # One-shot: applies the embedded migrations (ADR 0037) and exits; metering-app starts after it succeeded.
+  metering-migrate:
+    image: metering-app:prod
+    build:
+      context: ..
+      target: prod
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://metering:${METERING_POSTGRES_PASSWORD:?}@metering-postgres:5432/metering?sslmode=disable
+    depends_on:
+      metering-postgres:
+        condition: service_healthy
+    restart: "no"
+
+  metering-app:
+    image: metering-app:prod
+    build:
+      context: ..
+      target: prod
+    env_file: ../envs/production.env
+    environment:
+      DATABASE_URL: postgres://metering:${METERING_POSTGRES_PASSWORD:?}@metering-postgres:5432/metering?sslmode=disable
+      METERING_API_TOKENS: ${METERING_API_TOKENS:?}
+    # Longer than APP_SHUTDOWN_TIMEOUT (20s) of envs/production.env (ADR 0046).
+    stop_grace_period: 25s
+    depends_on:
+      metering-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "metering", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  metering-postgres-data:
