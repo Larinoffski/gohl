@@ -123,7 +123,7 @@ second signal at any point -> log "second signal, exiting at once"; exit 1
 - One binary, one process, one Postgres. The `prod` image is a static binary on distroless, non-root; the `dev` image has the toolchain (ADR 0020).
 - Two listeners: the public one (`APP_LISTEN_ADDR`, published on `127.0.0.1:3200` by the `local` overlay) and the internal one (`APP_INTERNAL_LISTEN_ADDR`, `/metrics` and pprof, never published, ADR 0038).
 - Migrations are not applied on start: `metering migrate` runs as a separate step (ADR 0037), in the Compose fragment as the one-shot `metering-migrate` service the app waits for.
-- [deploy/compose.include.yaml](../deploy/compose.include.yaml) runs the service with its own Postgres for another project to `include:` (ADR 0050). `make e2e` (`scripts/e2e.sh`) tests it with the three clients of [examples/clients/](../examples/clients/) in their official images.
+- [deploy/compose.include.yaml](../deploy/compose.include.yaml) runs the service with its own Postgres for another project to `include:` (ADR 0050). It runs the `prod` image that `.github/workflows/release.yml` publishes to GHCR on a release tag `vX.Y.Z` of `main`, and is included from git at the same tag (ADR 0051). `make e2e` (`scripts/e2e.sh`) tests it, with a locally built image, with the three clients of [examples/clients/](../examples/clients/) in their official images.
 - Sizing and the measured limits: [performance.md](performance.md).
 
 ## Failure modes
