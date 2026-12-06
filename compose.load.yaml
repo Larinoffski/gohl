@@ -25,7 +25,7 @@ services:
 
   # The load generator. Started only by `make load` (compose run), never by `up`.
   k6:
-    image: grafana/k6:2.4.0@sha256:3d8e5c7f1d53ec59408c2ffbd9943602a0985ffcbd4a2430ec00f3ffca89796e
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
     profiles: [load]
     user: ${HOST_UID:?}:${HOST_GID:?}
     environment:
@@ -39,7 +39,7 @@ services:
 
   # Scrapes the internal /metrics of app (never published) into loadtest/results/ while a scenario runs.
   scraper:
-    image: busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+    image: busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
     profiles: [load]
     user: ${HOST_UID:?}:${HOST_GID:?}
     entrypoint: ["sh", "/loadtest/scrape.sh"]
