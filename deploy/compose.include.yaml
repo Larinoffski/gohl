@@ -1,10 +1,12 @@
 # Compose fragment: metering with its own Postgres, for another project to `include:` (ADR 0050).
+# It runs the image published to GHCR and is included from git at the release tag of that image (ADR 0051):
 #
 #   include:
-#     - path: ../metering/deploy/compose.include.yaml
+#     - path: https://github.com/Larinoffski/gohl.git#v1.0.0:deploy/compose.include.yaml
 #       env_file: metering.env        # or export the variables below
 #
 # Required variables (no defaults, ADR 0015):
+#   METERING_IMAGE              the published image, pinned by digest: ghcr.io/larinoffski/gohl@sha256:...
 #   METERING_POSTGRES_PASSWORD  password of the metering database; URL-safe characters only
 #   METERING_API_TOKENS         comma-separated application bearer tokens, each at least 32 characters
 #
@@ -27,12 +29,9 @@ services:
       retries: 10
       start_period: 10s
 
-  # One-shot: applies the embedded migrations (ADR 0037) and exits; metering-app starts after it succeeded.
+  # One-shot: the same image applies the embedded migrations (ADR 0037) and exits; metering-app starts after it succeeded.
   metering-migrate:
-    image: metering-app:prod
-    build:
-      context: ..
-      target: prod
+    image: ${METERING_IMAGE:?}
     command: ["migrate"]
     environment:
       DATABASE_URL: postgres://metering:${METERING_POSTGRES_PASSWORD:?}@metering-postgres:5432/metering?sslmode=disable
@@ -42,10 +41,7 @@ services:
     restart: "no"
 
   metering-app:
-    image: metering-app:prod
-    build:
-      context: ..
-      target: prod
+    image: ${METERING_IMAGE:?}
     env_file: ../envs/production.env
     environment:
       DATABASE_URL: postgres://metering:${METERING_POSTGRES_PASSWORD:?}@metering-postgres:5432/metering?sslmode=disable
