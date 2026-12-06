@@ -43,6 +43,8 @@ make down
 
 The app is published on `127.0.0.1:3200` only; Postgres is not published.
 
+To try the API in a browser, open Swagger UI at http://127.0.0.1:3201 (ENV=local only, ADR 0052): Authorize with a token of `METERING_API_TOKENS` from `envs/mock.env`, then "Try it out" on any operation; the requests go to the running app.
+
 Environments and secrets: [envs/README.md](envs/README.md). `make help` lists all targets.
 
 ## Using it from another project
@@ -166,6 +168,7 @@ migrations/       SQL migrations, embedded in the binary
 redocly.yaml      OpenAPI lint rules for `make lint`
 Dockerfile        targets: dev (toolchain, linters, host user) and prod (static binary, distroless, non-root)
 compose.yaml      services app and postgres; compose.<env>.yaml overlays per environment
+docker/swagger/   nginx config of the local Swagger UI proxy (ADR 0052)
 deploy/           compose.include.yaml: the fragment other projects include (ADR 0050, ADR 0051)
 examples/clients/ Ruby, PHP and Python clients, standard library only
 scripts/          e2e.sh behind `make e2e`
