@@ -1,7 +1,8 @@
 #!/bin/sh
 # End-to-end check (ADR 0050). Called by `make e2e`; needs only sh and the docker CLI.
 #
-# Starts the stack from deploy/compose.include.yaml (the prod image, its own Postgres, migrations), sends one
+# Builds the prod image, starts the stack from deploy/compose.include.yaml with it (its own Postgres,
+# migrations; the fragment itself never builds, ADR 0051), sends one
 # event from each client of examples/clients/ in its official image, and asserts that GET /v1/usage returns
 # their sum. On exit, success or not, the stack and its data volume are removed.
 set -u
@@ -14,6 +15,7 @@ PHP_IMAGE=php:8.6.0-alpine3.24
 PYTHON_IMAGE=python:3.15.2-alpine3.24
 
 # Fake values for this run only; the stack is private to the project network and removed afterwards.
+export METERING_IMAGE=metering-app:e2e
 export METERING_POSTGRES_PASSWORD=e2e-password-not-a-secret
 export METERING_API_TOKENS=e2e-token-not-a-secret-00000000000001
 COMPOSE="docker compose -p $PROJECT -f deploy/compose.include.yaml"
@@ -27,7 +29,9 @@ fail() { echo "e2e: $*" >&2; exit 1; }
 
 teardown
 echo "e2e: building the prod image and starting the stack"
-$COMPOSE up -d --build --wait metering-app >/dev/null || { $COMPOSE logs --no-color >&2; fail "the stack did not become healthy"; }
+# -q prints only the image id on success and the whole build log on failure; the id is dropped, errors stay.
+docker build -q --target prod -t "$METERING_IMAGE" . >/dev/null || fail "the prod image did not build"
+$COMPOSE up -d --wait metering-app >/dev/null || { $COMPOSE logs --no-color >&2; fail "the stack did not become healthy"; }
 
 # run_client <image> <command...>: one event of quantity <N> in a throwaway container on the stack's network.
 run_client() {

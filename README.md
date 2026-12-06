@@ -47,17 +47,19 @@ Environments and secrets: [envs/README.md](envs/README.md). `make help` lists al
 
 ## Using it from another project
 
-[deploy/compose.include.yaml](deploy/compose.include.yaml) is a Compose fragment that runs `metering` with its own Postgres. Its services and volume are prefixed `metering-` (`metering-app`, `metering-postgres`, `metering-migrate`, `metering-postgres-data`), it builds the `prod` image from this repository, applies the migrations with the one-shot `metering-migrate` before the app starts, and publishes no port (ADR 0050). Include it from your own `compose.yaml`:
+[deploy/compose.include.yaml](deploy/compose.include.yaml) is a Compose fragment that runs `metering` with its own Postgres. Its services and volume are prefixed `metering-` (`metering-app`, `metering-postgres`, `metering-migrate`, `metering-postgres-data`), it runs the image published to GHCR, applies the migrations with the one-shot `metering-migrate` before the app starts, and publishes no port (ADR 0050, ADR 0051). Include it from your own `compose.yaml`, from git at a release tag:
 
 ```yaml
 include:
-  - path: ../metering/deploy/compose.include.yaml
-    env_file: metering.env   # METERING_POSTGRES_PASSWORD and METERING_API_TOKENS
+  - path: https://github.com/Larinoffski/gohl.git#v1.0.0:deploy/compose.include.yaml
+    env_file: metering.env   # METERING_IMAGE, METERING_POSTGRES_PASSWORD and METERING_API_TOKENS
 ```
 
-Both variables are required. Your containers reach the API at `http://metering-app:8080` with `Authorization: Bearer <one of METERING_API_TOKENS>`; add `ports:` to `metering-app` in your own file if you also need it on the host. The non-secret settings come from `envs/production.env`.
+All three variables are required. `METERING_IMAGE` is the image of the same release, pinned by digest: `ghcr.io/larinoffski/gohl@sha256:...`; the `image` job of [.github/workflows/release.yml](.github/workflows/release.yml) prints it in its summary. Your containers reach the API at `http://metering-app:8080` with `Authorization: Bearer <one of METERING_API_TOKENS>`; add `ports:` to `metering-app` in your own file if you also need it on the host. The non-secret settings come from `envs/production.env` of the same tag.
 
-Clients, without an SDK, for Ruby, PHP and Python are in [examples/clients/](examples/clients/): timeout, bounded retry on `5xx` with `Retry-After` or backoff, an `event_id` created at the moment of the business event. `make e2e` starts the fragment, sends one event from each client in its official image, asserts that `GET /v1/usage` returns their sum, and removes everything it started.
+A release is a tag `vX.Y.Z` (semantic versioning) on a commit of `main`: pushing it publishes the `prod` image for `linux/amd64` and `linux/arm64`; the workflow refuses a tag of another form or on a commit outside `main`. `v1.0.0` above stands for the release you use. The GHCR package is created private by the first release; make it public once in its settings on GitHub, or give the including project a token that can read it. Migrations only move forward, so an older image is not supported on a database a newer one has migrated.
+
+Clients, without an SDK, for Ruby, PHP and Python are in [examples/clients/](examples/clients/): timeout, bounded retry on `5xx` with `Retry-After` or backoff, an `event_id` created at the moment of the business event. `make e2e` builds the `prod` image, starts the fragment with it, sends one event from each client in its official image, asserts that `GET /v1/usage` returns their sum, and removes everything it started.
 
 ## API
 
@@ -164,7 +166,7 @@ migrations/       SQL migrations, embedded in the binary
 redocly.yaml      OpenAPI lint rules for `make lint`
 Dockerfile        targets: dev (toolchain, linters, host user) and prod (static binary, distroless, non-root)
 compose.yaml      services app and postgres; compose.<env>.yaml overlays per environment
-deploy/           compose.include.yaml: the fragment other projects include (ADR 0050)
+deploy/           compose.include.yaml: the fragment other projects include (ADR 0050, ADR 0051)
 examples/clients/ Ruby, PHP and Python clients, standard library only
 scripts/          e2e.sh behind `make e2e`
 envs/             per-environment configuration
