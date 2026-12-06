@@ -36,7 +36,7 @@ services:
 
   # Disabled in staging and production: the database comes from the platform.
   postgres:
-    image: postgres:18.7-alpine3.24
+    image: postgres:19.0-alpine3.24
     volumes:
       - postgres-data:/var/lib/postgresql
     healthcheck:
