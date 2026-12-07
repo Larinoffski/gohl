@@ -32,8 +32,7 @@
           { "context": "pr-title" },
           { "context": "compose (local)" },
           { "context": "compose (test)" },
-          { "context": "compose (staging)" },
-          { "context": "compose (production)" }
+          { "context": "compose (load)" }
         ]
       }
     }
