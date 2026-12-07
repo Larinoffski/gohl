@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Applies GitHub settings to the current repository:
-# - merges: squash only, PR title and description become the commit message, head branches are deleted;
+# - merges: squash only, PR title and description become the commit message, head branches are deleted
+#   (except stage: its ruleset forbids deletion, so it survives the merge of its PR);
 # - security: secret scanning, push protection, Dependabot alerts;
-# - rulesets: ruleset-main.json (default branch), ruleset-tags.json (release tags v*).
+# - rulesets: ruleset-main.json (default branch), ruleset-stage.json (the integration branch stage: no
+#   deletion, no force push), ruleset-tags.json (release tags v*).
 #
 # Requirements: gh authenticated with admin rights on the repository, jq. Runs on the host, not in Docker.
 # Usage: scripts/github/setup.sh
@@ -67,6 +69,7 @@ api -X PUT "repos/$repo/vulnerability-alerts" >/dev/null
 echo "Dependabot alerts enabled"
 
 apply_ruleset "$dir/ruleset-main.json"
+apply_ruleset "$dir/ruleset-stage.json"
 apply_ruleset "$dir/ruleset-tags.json"
 
 echo
