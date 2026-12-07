@@ -44,7 +44,7 @@ browser ──► 127.0.0.1:3201  swagger (nginx)
 
 ## What it is not
 
-- Not in `test`, `load`, `staging`, `production` or `deploy/compose.include.yaml`. The service has no UI and no CORS anywhere.
+- Not in `test`, `load` or `deploy/compose.include.yaml`. The service has no UI and no CORS anywhere.
 - Not a client: retries, `Retry-After` and backoff are not applied; for those see [examples/clients/](../examples/clients/).
 - The internal port (`/metrics`, pprof, 9090) is not reachable through it; see [prometheus.md](prometheus.md).
 
