@@ -42,14 +42,14 @@ Refs: PROJ-123
 
 `main` is protected: no direct pushes, every change lands through a PR from a branch.
 
-`stage` is the long-lived integration branch (ADR 0055):
+`stage` is the long-lived integration branch (ADR 0056):
 
 1. A branch starts from `stage`.
 2. When its checks pass locally, it is merged into `stage` with `git merge --no-ff`, so `stage` keeps the history with its branches.
 3. `stage` is pushed and goes to `main` through a PR, squash-merged.
 4. Before the next round, `main` is merged into `stage`, so both stay at the same content.
 
-`stage` is never deleted and never force-pushed: the `stage` ruleset forbids both, and GitHub keeps it when its PR is merged, while other head branches are deleted automatically.
+`stage` is never deleted: the `stage` ruleset forbids its deletion (ADR 0057), so GitHub keeps it when its PR is merged, while other head branches are deleted automatically. Nothing else on `stage` is restricted: it takes direct pushes, and its history can be rewritten when needed.
 
 `<type>/<task-id>-<short-description>`, lowercase except the task id, words separated by hyphens:
 

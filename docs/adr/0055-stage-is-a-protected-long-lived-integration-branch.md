@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Superseded by 0056, 0057
 
 ## Date
 
