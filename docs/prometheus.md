@@ -123,6 +123,8 @@ Chosen in `internal/metrics/metrics.go`, where each list has a comment:
 
 ## Useful queries
 
+The same metrics are on a ready dashboard: `deploy/grafana/metering.json`, served locally by Grafana at http://127.0.0.1:3202 after `make up` ([grafana.md](grafana.md)).
+
 ```promql
 # Ingest rate, events per second
 sum(rate(metering_events_received_total[5m]))

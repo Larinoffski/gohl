@@ -45,6 +45,8 @@ The app is published on `127.0.0.1:3200` only; Postgres is not published.
 
 To try the API in a browser, open Swagger UI at http://127.0.0.1:3201 (ENV=local only, ADR 0052): Authorize with a token of `METERING_API_TOKENS` from `envs/mock.env`, then "Try it out" on any operation; the requests go to the running app. Details: [docs/swagger.md](docs/swagger.md).
 
+To watch the service, open Grafana at http://127.0.0.1:3202 (ENV=local only, ADR 0053): the `metering` dashboard of queue, batches, `503` by reason and latency, read-only, no login. Details: [docs/grafana.md](docs/grafana.md).
+
 Environments and secrets: [envs/README.md](envs/README.md). `make help` lists all targets.
 
 ## Using it from another project
@@ -67,7 +69,7 @@ Clients, without an SDK, for Ruby, PHP and Python are in [examples/clients/](exa
 
 The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). `POST /v1/events`, `GET /v1/usage`, `GET /healthz` and `GET /readyz` are implemented.
 
-Documentation: [api/openapi.yaml](api/openapi.yaml) (the contract), [docs/architecture.md](docs/architecture.md), [docs/performance.md](docs/performance.md) (load-test method and numbers), [docs/prometheus.md](docs/prometheus.md) (metrics), [docs/swagger.md](docs/swagger.md) (Swagger UI, local), [docs/adr/](docs/adr/) (decisions).
+Documentation: [api/openapi.yaml](api/openapi.yaml) (the contract), [docs/architecture.md](docs/architecture.md), [docs/performance.md](docs/performance.md) (load-test method and numbers), [docs/prometheus.md](docs/prometheus.md) (metrics), [docs/swagger.md](docs/swagger.md) (Swagger UI, local), [docs/grafana.md](docs/grafana.md) (dashboard, local), [docs/adr/](docs/adr/) (decisions).
 
 `/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032). `$METERING_TOKEN` below is the application token configured for the service, see [envs/README.md](envs/README.md); with `make up` and no secrets file it is the first mock token in `envs/mock.env`.
 
@@ -169,6 +171,8 @@ redocly.yaml      OpenAPI lint rules for `make lint`
 Dockerfile        targets: dev (toolchain, linters, host user) and prod (static binary, distroless, non-root)
 compose.yaml      services app and postgres; compose.<env>.yaml overlays per environment
 docker/swagger/   nginx config of the local Swagger UI proxy (ADR 0052)
+docker/prometheus/, docker/grafana/  local Prometheus config and Grafana provisioning (ADR 0053)
+deploy/grafana/   metering.json: the dashboard of the service, importable into any Grafana
 deploy/           compose.include.yaml: the fragment other projects include (ADR 0050, ADR 0051)
 examples/clients/ Ruby, PHP and Python clients, standard library only
 scripts/          e2e.sh behind `make e2e`
