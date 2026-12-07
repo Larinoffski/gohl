@@ -34,16 +34,13 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        env: [local, test, staging, production]
+        env: [local, test, load]
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Also validates deploy/compose.include.yaml with dummy values.
       - run: make config ENV=${{ matrix.env }}
-        env:
-          # Dummy values: staging and production require them, and `config` only validates.
-          DATABASE_URL: postgres://user:password@database.invalid:5432/metering
-          METERING_API_TOKENS: dummy-token-for-config-validation-only-0000
 
   pr-title:
     if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
