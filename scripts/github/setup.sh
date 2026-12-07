@@ -4,7 +4,7 @@
 #   (except stage: its ruleset forbids deletion, so it survives the merge of its PR);
 # - security: secret scanning, push protection, Dependabot alerts;
 # - rulesets: ruleset-main.json (default branch), ruleset-stage.json (the integration branch stage: no
-#   deletion, no force push), ruleset-tags.json (release tags v*).
+#   deletion, nothing else restricted), ruleset-tags.json (release tags v*).
 #
 # Requirements: gh authenticated with admin rights on the repository, jq. Runs on the host, not in Docker.
 # Usage: scripts/github/setup.sh
