@@ -5,10 +5,11 @@ export SECRETS_DIR
 export HOST_UID := $(shell id -u)
 export HOST_GID := $(shell id -g)
 
-# Load order, later wins: envs/<env>.env -> envs/mock.env (local, test and load only) -> secrets file (if present).
-ENV_FILES := envs/$(ENV).env $(if $(filter local test load,$(ENV)),envs/mock.env) $(wildcard $(SECRETS_FILE))
+# ENV is local, test or load (compose.<env>.yaml).
+# Load order, later wins: envs/<env>.env -> envs/mock.env -> secrets file (if present).
+ENV_FILES := envs/$(ENV).env envs/mock.env $(wildcard $(SECRETS_FILE))
 # Keys defined in the loaded files. They are unset in the child environment so the files win over the shell;
-# keys defined in no file still pass through from the shell (CI provides staging and production secrets that way).
+# keys defined in no file still pass through from the shell.
 ENV_FILE_KEYS := $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' $(ENV_FILES) | sort -u)
 
 COMPOSE := env $(addprefix -u ,$(ENV_FILE_KEYS)) docker compose $(if $(filter load,$(ENV)),-p metering-load) -f compose.yaml -f compose.$(ENV).yaml \
@@ -20,13 +21,17 @@ COMPOSE := env $(addprefix -u ,$(ENV_FILE_KEYS)) docker compose $(if $(filter lo
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
 
-config: ## Validate compose files for ENV
+# Dummy values for the required variables of deploy/compose.include.yaml; `config` only validates.
+INCLUDE_CONFIG_ENV := METERING_IMAGE=metering-app:config METERING_POSTGRES_PASSWORD=dummy METERING_API_TOKENS=dummy-token-for-config-validation-only-0000
+
+config: ## Validate the compose files for ENV and deploy/compose.include.yaml
 	$(COMPOSE) config -q
+	env $(INCLUDE_CONFIG_ENV) docker compose -f deploy/compose.include.yaml config -q
 
 build: ## Build the app image for ENV
 	$(COMPOSE) build app
 
-# The dev image has the toolchain, the prod image only the binary (ENTRYPOINT metering).
+# The dev image (local, test) has the toolchain, the prod image (load) only the binary (ENTRYPOINT metering).
 MIGRATE_CMD := $(if $(filter local test,$(ENV)),go run ./cmd/metering migrate,migrate)
 
 up: ## Start services in the background and wait until healthy; ENV=local also migrates

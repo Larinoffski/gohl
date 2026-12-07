@@ -148,7 +148,7 @@ The full reference, how the values are produced, the buckets and example queries
 **Stopping.** SIGTERM or SIGINT starts a graceful shutdown; `docker stop` and `make down` send SIGTERM (ADR 0041, ADR 0044, ADR 0045, ADR 0046):
 
 1. `/readyz` answers `503 shutting_down` at once, new `/v1/*` requests get `503 shutting_down` with `Retry-After: 1` and `Connection: close`;
-2. the listener stays open for `APP_SHUTDOWN_DRAIN_DELAY` (`0s` in `local`/`test`, `5s` in `staging`/`production`) so that a load balancer stops routing;
+2. the listener stays open for `APP_SHUTDOWN_DRAIN_DELAY` (`0s` in `local`/`test`, `5s` in `envs/production.env`) so that a load balancer stops routing;
 3. the listener closes and in-flight requests get their real answers; then the queue is flushed, the pools and the internal server close.
 
 `APP_SHUTDOWN_TIMEOUT` (`10s` / `20s`) bounds all of it and must be at least drain delay + `APP_INGEST_COMMIT_WAIT` + `APP_STORE_TIMEOUT` (checked at start). The deadline is ADR 0041. The exit code is `0` for a clean shutdown and `1` if the deadline was hit; one line `shutdown finished` with `duration_ms` and `clean` is logged either way. A second signal exits at once with `1`. `stop_grace_period` of `app` in `compose.yaml` is `25s`, above every `APP_SHUTDOWN_TIMEOUT`; keep it so when raising the timeout, and give an orchestrator the same margin. An acknowledged event is never lost on any stop, `kill -9` included: a `200` is sent only after the commit.
@@ -169,7 +169,7 @@ internal/         config, httpapi (handlers, auth, validation, request log), ing
 migrations/       SQL migrations, embedded in the binary
 redocly.yaml      OpenAPI lint rules for `make lint`
 Dockerfile        targets: dev (toolchain, linters, host user) and prod (static binary, distroless, non-root)
-compose.yaml      services app and postgres; compose.<env>.yaml overlays per environment
+compose.yaml      services app and postgres; compose.<env>.yaml overlays for local, test and load
 docker/swagger/   nginx config of the local Swagger UI proxy (ADR 0052)
 docker/prometheus/, docker/grafana/  local Prometheus config and Grafana provisioning (ADR 0053)
 deploy/grafana/   metering.json: the dashboard of the service, importable into any Grafana
@@ -189,7 +189,7 @@ All commands run in Docker through `make`:
 
 | Target | What it does |
 |---|---|
-| `make build` | Build the app image (`dev` target for `local`/`test`, `prod` for `staging`/`production`) |
+| `make build` | Build the app image (`dev` target for `local`/`test`, `prod` for `load`) |
 | `make up` / `make down` | Start the stack and wait until healthy (`local` also applies migrations) / stop it |
 | `make migrate` | Apply database migrations for `ENV` (`metering migrate`, ADR 0037) |
 | `make test` | Migrate the test database, then `go test -race ./...` in the `test` environment (separate database), whatever `ENV` is; includes the shutdown and database-outage tests, which run the service as a child process (about 20 s) |
@@ -198,7 +198,7 @@ All commands run in Docker through `make`:
 | `make hooks` | Install `.githooks/pre-commit`, which runs `make lint` and `make test` |
 | `make load SCENARIO=<name>` | k6 load test against the `prod` image in `ENV=load` (see Load testing); leaves nothing running |
 | `make e2e` | Start the include fragment, send an event from each example client in its official image, assert `GET /v1/usage`; leaves nothing running |
-| `make config ENV=<env>` | Validate the compose files; `staging` and `production` need `DATABASE_URL` and `METERING_API_TOKENS` in the shell |
+| `make config ENV=<env>` | Validate the compose files of `ENV` (`local`, `test` or `load`) and `deploy/compose.include.yaml` with dummy values (ADR 0054) |
 
 Tests come first: write a failing test, then the code. `make lint` and `make test` must pass before a commit and in CI (ADR 0021).
 

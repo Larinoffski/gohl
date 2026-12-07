@@ -34,7 +34,6 @@ services:
       retries: 3
       start_period: 60s
 
-  # Disabled in staging and production: the database comes from the platform.
   postgres:
     image: postgres:18.7-alpine3.24
     volumes:
