@@ -18,7 +18,8 @@ Nobody deploys with them. `compose.staging.yaml` and `compose.production.yaml` w
 
 - `compose.staging.yaml`, `compose.production.yaml` and `envs/staging.env` are removed. The environments of `make` are `local`, `test` and `load`.
 - `envs/production.env` stays, with all its keys: the application requires them, and `deploy/compose.include.yaml` reads the file through `env_file`. It is no longer an `ENV` of `make`; `envs/mock.env` is now loaded for every `ENV`.
-- The deployed database is the Postgres service of the fragment, not a platform resource.- `make config` validates the compose files of `ENV` and `deploy/compose.include.yaml`, the latter with dummy values for `METERING_IMAGE`, `METERING_POSTGRES_PASSWORD` and `METERING_API_TOKENS`. The `compose` CI job (matrix `local`, `test`, `load`) runs it, so the fragment is checked on every pull request without a new required check.
+- The deployed database is the Postgres service of the fragment, not a platform resource.
+- `make config` validates the compose files of `ENV` and `deploy/compose.include.yaml`, the latter with dummy values for `METERING_IMAGE`, `METERING_POSTGRES_PASSWORD` and `METERING_API_TOKENS`. The `compose` CI job (matrix `local`, `test`, `load`) runs it, so the fragment is checked on every pull request without a new required check.
 - The required checks of the `main` ruleset (`scripts/github/ruleset-main.json`) are `secrets`, `pr-title`, `compose (local)`, `compose (test)` and `compose (load)`.
 
 ## Alternatives considered
