@@ -43,7 +43,7 @@ make down
 
 The app is published on `127.0.0.1:3200` only; Postgres is not published.
 
-To try the API in a browser, open Swagger UI at http://127.0.0.1:3201 (ENV=local only, ADR 0052): Authorize with a token of `METERING_API_TOKENS` from `envs/mock.env`, then "Try it out" on any operation; the requests go to the running app.
+To try the API in a browser, open Swagger UI at http://127.0.0.1:3201 (ENV=local only, ADR 0052): Authorize with a token of `METERING_API_TOKENS` from `envs/mock.env`, then "Try it out" on any operation; the requests go to the running app. Details: [docs/swagger.md](docs/swagger.md).
 
 Environments and secrets: [envs/README.md](envs/README.md). `make help` lists all targets.
 
@@ -67,7 +67,7 @@ Clients, without an SDK, for Ruby, PHP and Python are in [examples/clients/](exa
 
 The contract is [api/openapi.yaml](api/openapi.yaml) (OpenAPI 3.1): the single source of truth for endpoints, limits, error codes and guarantees (ADR 0028). `POST /v1/events`, `GET /v1/usage`, `GET /healthz` and `GET /readyz` are implemented.
 
-Documentation: [api/openapi.yaml](api/openapi.yaml) (the contract), [docs/architecture.md](docs/architecture.md), [docs/performance.md](docs/performance.md) (load-test method and numbers), [docs/prometheus.md](docs/prometheus.md) (metrics), [docs/adr/](docs/adr/) (decisions).
+Documentation: [api/openapi.yaml](api/openapi.yaml) (the contract), [docs/architecture.md](docs/architecture.md), [docs/performance.md](docs/performance.md) (load-test method and numbers), [docs/prometheus.md](docs/prometheus.md) (metrics), [docs/swagger.md](docs/swagger.md) (Swagger UI, local), [docs/adr/](docs/adr/) (decisions).
 
 `/v1/*` needs `Authorization: Bearer <token>`; the token identifies the client application (ADR 0032). `$METERING_TOKEN` below is the application token configured for the service, see [envs/README.md](envs/README.md); with `make up` and no secrets file it is the first mock token in `envs/mock.env`.
 
