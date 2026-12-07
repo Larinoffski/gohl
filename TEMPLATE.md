@@ -11,7 +11,7 @@ AGENTS.md, CLAUDE.md          agent guidance (stack sections are TBD placeholder
 CONTRIBUTING.md               Conventional Commits, branches, PRs
 README.md                     project readme (placeholders)
 Makefile                      single entry point; compose wrapper with env-file load order
-compose.yaml, compose.<env>.yaml   base + overlay for local, test, staging, production
+compose.yaml, compose.<env>.yaml   base + overlay for local, test, load (ADR 0054)
 envs/                         committed <env>.env, mock.env, secrets.env.example, README.md
 envs/secrets/                 git-ignored local secrets (see "Start a project", step 3)
 docs/adr/                     ADRs 0001-0022 + template.md; docs/architecture.md
