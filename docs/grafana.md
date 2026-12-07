@@ -86,7 +86,7 @@ The dashboard JSON is the source. Edit it, then `make up` (Grafana re-reads the 
 
 ## What it is not
 
-- Not in `test`, `load`, `staging`, `production` or `deploy/compose.include.yaml`.
+- Not in `test`, `load` or `deploy/compose.include.yaml`.
 - Not alerting: there are no alert rules yet.
 - `make load` runs its own stack and records its own samples ([performance.md](performance.md)); it does not feed this Prometheus.
 
