@@ -2,7 +2,7 @@
 # Versions are pinned; bump them deliberately.
 
 # dev and build share the toolchain image; the Debian variant has gcc, which `go test -race` needs.
-FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS toolchain
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS toolchain
 
 FROM toolchain AS dev
 ARG GOLANGCI_LINT_VERSION=v2.15.0
